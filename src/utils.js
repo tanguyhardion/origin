@@ -94,7 +94,13 @@ export async function downloadFilesAsZip(items, folderPrefix = "Origin_Files") {
     } else {
       nameCounts[name] = 1;
     }
-    folder.file(name, item.blob);
+    // Keep the original timestamp so extracted files aren't dated "now".
+    // JSZip writes the DOS timestamp in UTC while unzip tools read it as local
+    // time, so shift by the timezone offset.
+    const date = item.lastModified
+      ? new Date(item.lastModified - new Date(item.lastModified).getTimezoneOffset() * 60000)
+      : undefined;
+    folder.file(name, item.blob, date ? { date } : undefined);
   }
 
   const zipBlob = await zip.generateAsync({ type: "blob" });

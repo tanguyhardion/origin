@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useCallback } from "react";
 import { P2PTransfer } from "../p2p";
 import { parseTransferPayload } from "../transferCode";
 import { downloadFilesAsZip, normalizeServerUrl } from "../utils";
+import { ensureVideoCreationDate } from "../videoMetadata";
 
 export function useReceiverTransfer({ serverUrl, onServerUrlChange, onToast }) {
   const [connectCode, setConnectCode] = useState("");
@@ -50,14 +51,16 @@ export function useReceiverTransfer({ serverUrl, onServerUrlChange, onToast }) {
         onStatus: setStatus,
         onError: (message) => onToast?.(message),
         onProgress: ({ percent }) => setProgress(percent),
-        onFile: (file) => {
+        onFile: async (file) => {
           const fileId = crypto.randomUUID();
+          const blob = await ensureVideoCreationDate(file.blob, file);
           const fileRecord = {
             id: fileId,
             name: file.name,
             size: file.size,
             type: file.type,
-            blob: file.blob,
+            blob,
+            lastModified: file.lastModified,
             receivedAt: new Date(),
           };
 

@@ -244,10 +244,10 @@ export class P2PTransfer {
 
     const finalizeInbound = () => {
       if (!this.currentInbound) return;
-      const { name, size, type, chunks } = this.currentInbound;
+      const { name, size, type, lastModified, chunks } = this.currentInbound;
 
       const blob = new Blob(chunks, { type: type || "application/octet-stream" });
-      this.onFile?.({ name, size, type, blob });
+      this.onFile?.({ name, size, type, lastModified, blob });
       this.onProgress?.({
         direction: "receive",
         fileName: name,
@@ -279,6 +279,7 @@ export class P2PTransfer {
             name: message.name,
             type: message.mimeType,
             size: message.size,
+            lastModified: message.lastModified,
             received: 0,
             chunks: [],
             hasEndSignal: false,
@@ -444,6 +445,7 @@ export class P2PTransfer {
           name: file.name,
           mimeType: file.type,
           size: file.size,
+          lastModified: file.lastModified,
         })
       );
 
