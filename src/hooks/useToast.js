@@ -5,9 +5,11 @@ export function useToast(autoDismissMs = 3500) {
 
   useEffect(() => {
     if (!toast) return;
+    // Give longer messages more reading time.
+    const ms = Math.max(autoDismissMs, toast.length * 60);
     const timer = setTimeout(() => {
       setToast("");
-    }, autoDismissMs);
+    }, ms);
     return () => clearTimeout(timer);
   }, [toast, autoDismissMs]);
 

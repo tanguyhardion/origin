@@ -2,6 +2,7 @@ import { useState, useMemo, useRef, useEffect, useCallback } from "react";
 import { P2PTransfer } from "../p2p";
 import { generateTransferCode } from "../transferCode";
 import { normalizeServerUrl } from "../utils";
+import { looksLikeFreshExport } from "../videoMetadata";
 
 export function useSenderTransfer({ serverUrl, onToast }) {
   const [transferCode, setTransferCode] = useState("");
@@ -52,6 +53,15 @@ export function useSenderTransfer({ serverUrl, onToast }) {
           previewUrl: URL.createObjectURL(file),
         })),
       ]);
+
+      Promise.all(next.map((file) => looksLikeFreshExport(file))).then((flags) => {
+        if (flags.some(Boolean)) {
+          onToast?.(
+            "This video looks like a converted copy, so its original date and location may be lost. " +
+              "On iPhone, open it in Photos → Share → Save to Files, then add it here with Browse."
+          );
+        }
+      });
     },
     [onToast]
   );

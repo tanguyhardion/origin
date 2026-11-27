@@ -45,52 +45,94 @@ async function findTopLevelBox(blob, wantedType) {
   return null;
 }
 
-// Walks moov and patches mvhd/tkhd/mdhd dates in place. Returns true if
-// anything changed. Only dates that are unset (0) are filled in.
+// Calls visit(type, view, bodyOffset, boxEnd) for every mvhd/tkhd/mdhd box.
+function walkTimeBoxes(view, start, end, visit) {
+  let offset = start;
+  while (offset + 8 <= end) {
+    let size = view.getUint32(offset);
+    const type = readType(view, offset + 4);
+    let headerSize = 8;
+    if (size === 1) {
+      size = Number(view.getBigUint64(offset + 8));
+      headerSize = 16;
+    } else if (size === 0) {
+      size = end - offset;
+    }
+    if (size < headerSize || offset + size > end) return;
+
+    const body = offset + headerSize;
+    if (CONTAINER_BOXES.has(type)) {
+      walkTimeBoxes(view, body, offset + size, visit);
+    } else if (TIME_BOXES.has(type)) {
+      visit(type, body, offset + size);
+    }
+    offset += size;
+  }
+}
+
+// Reads the creation time of a time box; returns QuickTime seconds or null.
+function readCreation(view, body, end) {
+  const version = view.getUint8(body);
+  if (version === 1 && body + 20 <= end) return Number(view.getBigUint64(body + 4));
+  if (version === 0 && body + 12 <= end) return view.getUint32(body + 4);
+  return null;
+}
+
+// Patches mvhd/tkhd/mdhd dates in place. Returns true if anything changed.
+// Only dates that are unset (0) are filled in.
 export function patchMoovDates(buffer, unixSeconds) {
   const view = new DataView(buffer);
   const qtTime = BigInt(Math.floor(unixSeconds) + QT_EPOCH_OFFSET);
   let changed = false;
 
-  const walk = (start, end) => {
-    let offset = start;
-    while (offset + 8 <= end) {
-      let size = view.getUint32(offset);
-      const type = readType(view, offset + 4);
-      let headerSize = 8;
-      if (size === 1) {
-        size = Number(view.getBigUint64(offset + 8));
-        headerSize = 16;
-      } else if (size === 0) {
-        size = end - offset;
-      }
-      if (size < headerSize || offset + size > end) return;
-
-      const body = offset + headerSize;
-      if (CONTAINER_BOXES.has(type)) {
-        walk(body, offset + size);
-      } else if (TIME_BOXES.has(type)) {
-        const version = view.getUint8(body);
-        if (version === 1 && body + 20 <= offset + size) {
-          if (view.getBigUint64(body + 4) === 0n) {
-            view.setBigUint64(body + 4, qtTime);
-            view.setBigUint64(body + 12, qtTime);
-            changed = true;
-          }
-        } else if (version === 0 && body + 12 <= offset + size) {
-          if (view.getUint32(body + 4) === 0 && qtTime <= 0xffffffffn) {
-            view.setUint32(body + 4, Number(qtTime));
-            view.setUint32(body + 8, Number(qtTime));
-            changed = true;
-          }
-        }
-      }
-      offset += size;
+  walkTimeBoxes(view, 0, buffer.byteLength, (type, body, end) => {
+    if (readCreation(view, body, end) !== 0) return;
+    if (view.getUint8(body) === 1) {
+      view.setBigUint64(body + 4, qtTime);
+      view.setBigUint64(body + 12, qtTime);
+    } else if (qtTime <= 0xffffffffn) {
+      view.setUint32(body + 4, Number(qtTime));
+      view.setUint32(body + 8, Number(qtTime));
+    } else {
+      return;
     }
-  };
-
-  walk(0, buffer.byteLength);
+    changed = true;
+  });
   return changed;
+}
+
+async function readMoov(blob) {
+  const moov = await findTopLevelBox(blob, "moov");
+  if (!moov || moov.size > MAX_MOOV_SIZE) return null;
+  return { moov, buffer: await blob.slice(moov.offset, moov.offset + moov.size).arrayBuffer() };
+}
+
+// Returns the video's embedded creation date (mvhd), or null if absent.
+export async function readVideoCreationDate(file) {
+  if (!isIsoBmffVideo(file.name, file.type)) return null;
+  try {
+    const result = await readMoov(file);
+    if (!result) return null;
+    const view = new DataView(result.buffer);
+    let seconds = null;
+    walkTimeBoxes(view, 0, view.byteLength, (type, body, end) => {
+      if (type === "mvhd" && seconds === null) seconds = readCreation(view, body, end);
+    });
+    return seconds ? new Date((seconds - QT_EPOCH_OFFSET) * 1000) : null;
+  } catch {
+    return null;
+  }
+}
+
+// iPhone Safari converts videos picked from the Photos library, producing a
+// new file dated at the moment it was picked. Detect that so the sender can
+// be told to pick the original from the Files app instead.
+const RECENT_MS = 10 * 60 * 1000;
+export async function looksLikeFreshExport(file, now = Date.now()) {
+  if (!isIsoBmffVideo(file.name, file.type)) return false;
+  if (now - file.lastModified > RECENT_MS) return false;
+  const embedded = await readVideoCreationDate(file);
+  return !embedded || now - embedded.getTime() < RECENT_MS;
 }
 
 // Returns a blob whose embedded creation date is set to lastModified when the
@@ -98,10 +140,9 @@ export function patchMoovDates(buffer, unixSeconds) {
 export async function ensureVideoCreationDate(blob, { name, type, lastModified }) {
   if (!lastModified || !isIsoBmffVideo(name, type)) return blob;
   try {
-    const moov = await findTopLevelBox(blob, "moov");
-    if (!moov || moov.size > MAX_MOOV_SIZE) return blob;
-
-    const buffer = await blob.slice(moov.offset, moov.offset + moov.size).arrayBuffer();
+    const result = await readMoov(blob);
+    if (!result) return blob;
+    const { moov, buffer } = result;
     if (!patchMoovDates(buffer, lastModified / 1000)) return blob;
 
     return new Blob(

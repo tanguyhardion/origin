@@ -66,3 +66,23 @@ test("ignores non-video files", async () => {
   const out = await ensureVideoCreationDate(input, { name: "a.jpg", type: "image/jpeg", lastModified: Date.now() });
   assert.equal(out, input);
 });
+
+test("readVideoCreationDate returns the embedded date", async () => {
+  const { readVideoCreationDate } = await import("./videoMetadata.js");
+  const secs = Date.UTC(2023, 0, 1) / 1000;
+  const file = new File([makeMp4(secs + QT_OFFSET)], "a.mov", { type: "video/quicktime" });
+  assert.equal((await readVideoCreationDate(file)).getTime(), secs * 1000);
+});
+
+test("looksLikeFreshExport flags videos dated just now", async () => {
+  const { looksLikeFreshExport } = await import("./videoMetadata.js");
+  const now = Date.now();
+  const nowQt = Math.floor(now / 1000) + QT_OFFSET;
+  const oldQt = Math.floor(Date.UTC(2023, 0, 1) / 1000) + QT_OFFSET;
+  const fresh = new File([makeMp4(nowQt)], "a.mov", { lastModified: now });
+  const original = new File([makeMp4(oldQt)], "a.mov", { lastModified: now });
+  const oldFile = new File([makeMp4(oldQt)], "a.mov", { lastModified: Date.UTC(2023, 0, 1) });
+  assert.equal(await looksLikeFreshExport(fresh, now), true);
+  assert.equal(await looksLikeFreshExport(original, now), false);
+  assert.equal(await looksLikeFreshExport(oldFile, now), false);
+});
