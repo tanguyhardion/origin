@@ -7,7 +7,7 @@ import { looksLikeFreshExport } from "../videoMetadata";
 export function useSenderTransfer({ serverUrl, onToast }) {
   const [transferCode, setTransferCode] = useState("");
   const [status, setStatus] = useState("idle");
-  const [progress, setProgress] = useState(0);
+  const [progress, setProgress] = useState(null);
   const [isSending, setIsSending] = useState(false);
   const [queue, setQueue] = useState([]);
 
@@ -71,7 +71,7 @@ export function useSenderTransfer({ serverUrl, onToast }) {
     const code = generateTransferCode();
     setTransferCode(code);
     setStatus("waiting-for-receiver");
-    setProgress(0);
+    setProgress(null);
 
     const activeServerUrl = normalizeServerUrl(serverUrl);
 
@@ -81,7 +81,7 @@ export function useSenderTransfer({ serverUrl, onToast }) {
       serverUrl: activeServerUrl,
       onStatus: setStatus,
       onError: (message) => onToast?.(message),
-      onProgress: ({ percent }) => setProgress(percent),
+      onProgress: setProgress,
       onConfirmed: (id) =>
         setQueue((current) => {
           const entry = current.find((item) => item.id === id);
@@ -111,12 +111,13 @@ export function useSenderTransfer({ serverUrl, onToast }) {
       await transfer.sendFiles(queue);
       onToast?.("Transfer complete. The receiver has every file.");
     } catch (error) {
-      setProgress(0);
       onToast?.(error.message || "Transfer failed.");
     } finally {
       setIsSending(false);
     }
   }, [queue, onToast]);
+
+  const cancelSending = useCallback(() => transferRef.current?.cancel(), []);
 
   return {
     transferCode,
@@ -129,6 +130,7 @@ export function useSenderTransfer({ serverUrl, onToast }) {
     addFiles,
     clearQueue,
     sendQueuedFiles,
+    cancelSending,
     cleanup,
   };
 }

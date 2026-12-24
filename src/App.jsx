@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { defaultServerUrl } from "./utils";
 import { useLocalStorage } from "./hooks/useLocalStorage";
+import { useWakeLock } from "./hooks/useWakeLock";
+import { codeFromLink, formatTransferCode, parseTransferPayload } from "./transferCode";
 import { useToast } from "./hooks/useToast";
 import { useSenderTransfer } from "./hooks/useSenderTransfer";
 import { useReceiverTransfer } from "./hooks/useReceiverTransfer";
@@ -14,6 +16,8 @@ export default function App() {
   const [mode, setMode] = useLocalStorage("origin_mode", "sender");
   // Not persisted: a scanned code's server applies to that connection only.
   const [serverUrl] = useState(defaultServerUrl);
+  // Code from the link this page was opened with, until it has been used.
+  const [linkCode, setLinkCode] = useState(() => codeFromLink(window.location.hash));
   const [isScannerOpen, setIsScannerOpen] = useState(false);
 
   const { toast, showToast, clearToast } = useToast(3500);
@@ -31,6 +35,7 @@ export default function App() {
   // Switch modes and establish/teardown connections
   useEffect(() => {
     if (mode === "sender") {
+      if (linkCode) return;
       receiver.cleanup();
       sender.connectAsSender();
     } else {
@@ -39,9 +44,37 @@ export default function App() {
     }
   }, [mode]);
 
+  useWakeLock(sender.isSending || receiver.progress !== null);
+
+  // A link can also be opened in a tab that already runs Origin.
+  useEffect(() => {
+    const readLink = () => setLinkCode(codeFromLink(window.location.hash));
+    window.addEventListener("hashchange", readLink);
+    return () => window.removeEventListener("hashchange", readLink);
+  }, []);
+
+  // Must stay below the mode effect, which resets the receiver when switching.
+  useEffect(() => {
+    if (!linkCode) return;
+    if (mode !== "receiver") {
+      setMode("receiver");
+      return;
+    }
+    // Drop the code from the address so a reload doesn't reuse it.
+    history.replaceState(null, "", window.location.pathname + window.location.search);
+    setLinkCode("");
+    receiver.setConnectCode(formatTransferCode(linkCode));
+    receiver.connectAsReceiver(linkCode);
+  }, [linkCode, mode]);
+
   function handleQrScan(scannedData) {
     setIsScannerOpen(false);
-    receiver.setConnectCode(scannedData);
+    const { code } = parseTransferPayload(scannedData);
+    if (!code) {
+      showToast("That QR code isn't from Origin.");
+      return;
+    }
+    receiver.setConnectCode(formatTransferCode(code));
     showToast("QR code scanned successfully! Connecting...");
     receiver.connectAsReceiver(scannedData);
   }
@@ -54,7 +87,6 @@ export default function App() {
 
         {mode === "sender" ? (
           <SenderView
-            serverUrl={serverUrl}
             transferCode={sender.transferCode}
             status={sender.status}
             progress={sender.progress}
@@ -65,6 +97,7 @@ export default function App() {
             onAddFiles={sender.addFiles}
             onClearQueue={sender.clearQueue}
             onSend={sender.sendQueuedFiles}
+            onCancel={sender.cancelSending}
           />
         ) : (
           <ReceiverView
@@ -81,6 +114,7 @@ export default function App() {
             onToggleSelectAll={receiver.toggleSelectAll}
             onDownloadSelectedZip={receiver.downloadSelectedZip}
             onClearReceived={receiver.clearReceived}
+            onCancel={receiver.cancelReceiving}
           />
         )}
       </section>

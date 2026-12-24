@@ -50,6 +50,13 @@ export function formatBytes(bytes = 0) {
   return `${(bytes / 1024 ** index).toFixed(index ? 1 : 0)} ${units[index]}`;
 }
 
+export function formatDuration(seconds) {
+  if (seconds < 60) return `${Math.max(1, Math.ceil(seconds))} s`;
+  const minutes = Math.ceil(seconds / 60);
+  if (minutes < 60) return `${minutes} min`;
+  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
 export function timeRemaining(expiresAt) {
   const ms = new Date(expiresAt).getTime() - Date.now();
   if (ms <= 0) return "expired";

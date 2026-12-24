@@ -8,7 +8,7 @@ import { ensureVideoCreationDate } from "../videoMetadata";
 export function useReceiverTransfer({ serverUrl, onToast }) {
   const [connectCode, setConnectCode] = useState("");
   const [status, setStatus] = useState("idle");
-  const [progress, setProgress] = useState(0);
+  const [progress, setProgress] = useState(null);
   const [isZipping, setIsZipping] = useState(false);
   const [received, setReceived] = useState([]);
   const [selectedIds, setSelectedIds] = useState(new Set());
@@ -39,7 +39,7 @@ export function useReceiverTransfer({ serverUrl, onToast }) {
 
       cleanup();
       setStatus("connecting");
-      setProgress(0);
+      setProgress(null);
 
       const activeServerUrl = normalizeServerUrl(parsed.serverUrl || serverUrl);
 
@@ -49,7 +49,7 @@ export function useReceiverTransfer({ serverUrl, onToast }) {
         serverUrl: activeServerUrl,
         onStatus: setStatus,
         onError: (message) => onToast?.(message),
-        onProgress: ({ percent }) => setProgress(percent),
+        onProgress: setProgress,
         openWriter: openFileWriter,
         hasFile: (id) => receivedIdsRef.current.has(id),
         onFile: async (file) => {
@@ -126,6 +126,8 @@ export function useReceiverTransfer({ serverUrl, onToast }) {
     setSelectedIds(new Set());
   }, [received]);
 
+  const cancelReceiving = useCallback(() => transferRef.current?.cancel(), []);
+
   return {
     connectCode,
     setConnectCode,
@@ -140,6 +142,7 @@ export function useReceiverTransfer({ serverUrl, onToast }) {
     toggleSelectAll,
     downloadSelectedZip,
     clearReceived,
+    cancelReceiving,
     cleanup,
   };
 }

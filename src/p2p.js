@@ -1,4 +1,5 @@
 import { memoryWriter } from "./fileStore.js";
+import { ProgressMeter } from "./progressMeter.js";
 import { normalizeServerUrl } from "./utils.js";
 
 // 64 KB chunks for max DataChannel throughput within standard SCTP packet limits
@@ -16,6 +17,18 @@ const RECONNECT_MAX_MS = 10000;
 const INTERNET_ICE_SERVERS = [
   { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] },
 ];
+
+// Lets the server tell this tab reconnecting apart from another device joining.
+function getClientId() {
+  try {
+    const id = sessionStorage.getItem("origin_client_id") || crypto.randomUUID();
+    sessionStorage.setItem("origin_client_id", id);
+    return id;
+  } catch {
+    return crypto.randomUUID();
+  }
+}
+const clientId = getClientId();
 
 export class P2PTransfer {
   constructor({
@@ -44,6 +57,8 @@ export class P2PTransfer {
     this.pc = null;
     this.channel = null;
     this.currentInbound = null;
+    this.batch = null;
+    this.ignoringBatch = false;
     this.storedSinceReport = 0;
     this.outbound = null;
     this.unstoredBytes = 0;
@@ -99,7 +114,7 @@ export class P2PTransfer {
       } else {
         this.onStatus?.(this.role === "sender" ? "waiting-for-receiver" : "connecting");
       }
-      this.sendMessage({ type: "join", role: this.role });
+      this.sendMessage({ type: "join", role: this.role, clientId });
     };
 
     this.ws.onmessage = async (event) => {
@@ -122,6 +137,11 @@ export class P2PTransfer {
 
       if (message.type === "signal") {
         await this.handleSignal(message.data);
+      }
+
+      if (message.type === "error" && message.fatal) {
+        this.handleRefusal(message.message);
+        return;
       }
 
       if (message.type === "error") {
@@ -151,6 +171,28 @@ export class P2PTransfer {
       }
       this.scheduleReconnect();
     };
+  }
+
+  // The server won't let this device join, so retrying is pointless. An open
+  // direct link doesn't need the server and carries on.
+  handleRefusal(reason) {
+    this.closeSocket();
+    this.clearLanFallbackTimer();
+    this.onError?.(reason);
+    if (!this.isLinked()) {
+      this.closePeer();
+      this.onStatus?.("failed");
+    }
+  }
+
+  closeSocket() {
+    if (!this.ws) return;
+    this.ws.onopen = null;
+    this.ws.onmessage = null;
+    this.ws.onerror = null;
+    this.ws.onclose = null;
+    this.ws.close();
+    this.ws = null;
   }
 
   scheduleReconnect() {
@@ -296,6 +338,7 @@ export class P2PTransfer {
     this.channel = null;
     this.pc = null;
     this.dropInbound();
+    this.endBatch();
     this.storedSinceReport = 0;
     this.unstoredBytes = 0;
   }
@@ -332,6 +375,7 @@ export class P2PTransfer {
 
     this.channel.onclose = () => {
       this.dropInbound();
+      this.endBatch();
       this.onStatus?.("channel-closed");
       // Ask the sender for a new link, if it is still around.
       if (this.role === "receiver") {
@@ -353,6 +397,15 @@ export class P2PTransfer {
         return;
       }
 
+      if (message.type === "batch-start") this.startBatch(message);
+      if (message.type === "batch-end") {
+        this.dropInbound();
+        this.endBatch();
+        if (message.cancelled) this.onError?.("The sender cancelled the transfer.");
+      }
+      if (message.type === "cancel" && this.outbound) {
+        this.stopSending("The receiver cancelled. Files that didn't arrive are still queued.");
+      }
       if (message.type === "file-meta") this.startInbound(channel, message);
       if (message.type === "file-end") this.finishInbound(channel);
       if (["stored", "file-ack", "file-error"].includes(message.type)) {
@@ -368,6 +421,30 @@ export class P2PTransfer {
     channel.send(JSON.stringify(message));
   }
 
+  startBatch({ files, bytes }) {
+    this.ignoringBatch = false;
+    this.batch = {
+      bytes: 0,
+      filesDone: 0,
+      meter: new ProgressMeter({ totalBytes: bytes, fileCount: files, onProgress: this.onProgress }),
+    };
+    this.advanceBatch(0, 0);
+  }
+
+  advanceBatch(bytes, files) {
+    if (!this.batch) return;
+    this.batch.bytes += bytes;
+    this.batch.filesDone += files;
+    this.batch.meter.update(this.batch.bytes, this.batch.filesDone);
+  }
+
+  endBatch() {
+    this.ignoringBatch = false;
+    if (!this.batch) return;
+    this.batch = null;
+    this.onProgress?.(null);
+  }
+
   // Discards a partly received file.
   dropInbound() {
     this.currentInbound?.writer.abort().catch(() => {});
@@ -376,10 +453,13 @@ export class P2PTransfer {
 
   startInbound(channel, { id, name, mimeType, size, lastModified }) {
     this.dropInbound();
+    // Cancelled here, but the sender hasn't heard yet.
+    if (this.ignoringBatch) return;
 
     // Already saved, but the connection dropped before the sender heard about it.
     if (this.hasFile(id)) {
       this.sendControl(channel, { type: "file-ack", id });
+      this.advanceBatch(size, 1);
       return;
     }
 
@@ -389,11 +469,9 @@ export class P2PTransfer {
       type: mimeType,
       size,
       lastModified,
-      received: 0,
       failed: false,
       writer: this.openWriter(),
     };
-    this.onProgress?.({ direction: "receive", fileName: name, percent: 0 });
   }
 
   async receiveChunk(channel, buffer) {
@@ -401,12 +479,7 @@ export class P2PTransfer {
     const { byteLength } = buffer;
 
     if (inbound) {
-      inbound.received += byteLength;
-      const percent = inbound.size
-        ? Math.min(100, Math.round((inbound.received / inbound.size) * 100))
-        : 0;
-      this.onProgress?.({ direction: "receive", fileName: inbound.name, percent });
-
+      this.advanceBatch(byteLength, 0);
       try {
         await inbound.writer.write(buffer);
       } catch (err) {
@@ -433,7 +506,7 @@ export class P2PTransfer {
       const { blob, remove } = await writer.close(type || "application/octet-stream");
       if (blob.size !== size) throw new Error("the file is incomplete");
       await this.onFile?.({ id, name, size, type, lastModified, blob, remove });
-      this.onProgress?.({ direction: "receive", fileName: name, percent: 100 });
+      if (channel === this.channel) this.advanceBatch(0, 1);
       this.sendControl(channel, { type: "file-ack", id });
     } catch (err) {
       this.failInbound(channel, inbound, err);
@@ -582,13 +655,31 @@ export class P2PTransfer {
     this.wakeSender?.();
   }
 
+  stopSending(reason) {
+    this.outbound.error ??= new Error(reason);
+    this.wakeSender?.();
+  }
+
+  // Stops the running transfer on both sides; confirmed files are kept.
+  cancel() {
+    if (this.outbound) {
+      this.outbound.cancelled = true;
+      this.stopSending("Transfer cancelled. Files that didn't arrive are still queued.");
+    } else if (this.batch) {
+      this.dropInbound();
+      this.endBatch();
+      this.ignoringBatch = true;
+      this.sendControl(this.channel, { type: "cancel" });
+      this.onError?.("Transfer cancelled.");
+    }
+  }
+
   // Counts what the receiver has stored, not what has merely left this device.
   reportSendProgress() {
     if (!this.outbound) return;
-    const { totalBytes, sentBytes, confirmedBytes } = this.outbound;
+    const { files, meter, sentBytes, confirmedBytes } = this.outbound;
     const stored = Math.max(confirmedBytes, sentBytes - this.unstoredBytes, 0);
-    const percent = totalBytes ? Math.min(100, Math.floor((stored / totalBytes) * 100)) : 0;
-    this.onProgress?.({ direction: "send", percent });
+    meter.update(stored, [...files.values()].filter((file) => file.confirmed).length);
   }
 
   assertSending(channel) {
@@ -628,19 +719,26 @@ export class P2PTransfer {
       throw new Error("The other device runs an older version of Origin. Reload it there and reconnect.");
     }
 
+    const totalBytes = entries.reduce((sum, { file }) => sum + file.size, 0);
     const outbound = {
       files: new Map(
         entries.map(({ id, file }) => [id, { name: file.name, size: file.size, confirmed: false }])
       ),
-      totalBytes: entries.reduce((sum, { file }) => sum + file.size, 0),
+      meter: new ProgressMeter({
+        totalBytes,
+        fileCount: entries.length,
+        onProgress: this.onProgress,
+      }),
       sentBytes: 0,
       confirmedBytes: 0,
+      cancelled: false,
       error: null,
     };
     this.outbound = outbound;
     this.reportSendProgress();
 
     try {
+      this.sendControl(channel, { type: "batch-start", files: entries.length, bytes: totalBytes });
       for (const { id, file } of entries) {
         this.assertSending(channel);
         channel.send(
@@ -656,7 +754,10 @@ export class P2PTransfer {
 
         for (let offset = 0; offset < file.size; offset += CHUNK_SIZE) {
           // The receiver already had it from an earlier attempt.
-          if (outbound.files.get(id).confirmed) break;
+          if (outbound.files.get(id).confirmed) {
+            outbound.sentBytes += file.size - offset;
+            break;
+          }
 
           if (channel.bufferedAmount >= MAX_BUFFERED_AMOUNT) {
             await this.waitUntil(channel, () => channel.bufferedAmount <= LOW_BUFFER_THRESHOLD);
@@ -680,7 +781,9 @@ export class P2PTransfer {
         [...outbound.files.values()].every((file) => file.confirmed)
       );
     } finally {
-      if (this.outbound === outbound) this.outbound = null;
+      this.sendControl(channel, { type: "batch-end", cancelled: outbound.cancelled });
+      this.outbound = null;
+      this.onProgress?.(null);
     }
   }
 
@@ -691,13 +794,7 @@ export class P2PTransfer {
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     this.closePeer();
-    if (this.ws) {
-      this.ws.onopen = null;
-      this.ws.onmessage = null;
-      this.ws.onerror = null;
-      this.ws.onclose = null;
-      this.ws.close();
-    }
+    this.closeSocket();
     this.pendingCandidates = [];
   }
 }

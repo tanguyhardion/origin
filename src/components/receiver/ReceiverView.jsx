@@ -1,6 +1,6 @@
 import { ScanLine } from "lucide-react";
 import { formatStatusDescription } from "../../constants/status";
-import ProgressBar from "../common/ProgressBar";
+import TransferProgress from "../common/TransferProgress";
 import ReceiverInputGroup from "./ReceiverInputGroup";
 import ReceivedFilesSection from "./ReceivedFilesSection";
 
@@ -18,6 +18,7 @@ export default function ReceiverView({
   onToggleSelectAll,
   onDownloadSelectedZip,
   onClearReceived,
+  onCancel,
 }) {
   return (
     <section className="upload-sheet glass">
@@ -46,7 +47,7 @@ export default function ReceiverView({
         onOpenScanner={onOpenScanner}
       />
 
-      <ProgressBar progress={progress} />
+      <TransferProgress progress={progress} onCancel={onCancel} />
 
       <ReceivedFilesSection
         received={received}

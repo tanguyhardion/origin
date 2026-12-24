@@ -34,7 +34,7 @@ npm run dev
 ## Transfer flow
 
 1. Sender starts a session and gets a QR transfer code.
-2. Receiver enters the code (or QR payload) and connects through the signaling server.
+2. Receiver scans the QR code with any camera app, which opens Origin and connects, or enters the code.
 3. After WebRTC connection is established, files stream directly between peers.
 4. The receiver writes each file to the browser's private storage as it arrives, then confirms it. The sender keeps unconfirmed files queued.
 5. Save files from the receiver's list. They are removed from browser storage when cleared, or the next time Origin opens after the tab is closed.
@@ -42,6 +42,7 @@ npm run dev
 ## Notes
 
 - Both devices must use the same signaling server URL.
+- A code accepts one receiver at a time. The server refuses others and limits join attempts.
 - LAN is attempted first; when direct LAN fails, Origin retries with public STUN-based Internet ICE candidates.
 - Some strict NAT/firewall networks still require a TURN relay server for reliable Internet fallback.
 - The signaling server relays only session metadata/ICE candidates, never file bytes.

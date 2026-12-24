@@ -21,8 +21,20 @@ const server = app.listen(port, "0.0.0.0", () => {
   });
 });
 
-const wss = new WebSocketServer({ server });
+const wss = new WebSocketServer({ server, maxPayload: 64 * 1024 });
 const rooms = new Map();
+
+// Slows down anyone guessing codes. The forwarded address can be faked, so the
+// length of the code remains the real protection.
+const JOINS_PER_MINUTE = 30;
+const joinCounts = new Map();
+setInterval(() => joinCounts.clear(), 60000);
+
+function tooManyJoins(address) {
+  const count = (joinCounts.get(address) || 0) + 1;
+  joinCounts.set(address, count);
+  return count > JOINS_PER_MINUTE;
+}
 
 // Drop sockets that vanished without closing (sleeping phones), and keep idle ones open.
 const HEARTBEAT_MS = 30000;
@@ -57,10 +69,13 @@ function cleanupRoom(code) {
   }
 }
 
-wss.on("connection", (ws) => {
+wss.on("connection", (ws, request) => {
+  const address =
+    request.headers["x-forwarded-for"]?.split(",")[0].trim() || request.socket.remoteAddress;
   let joinedCode = "";
   let joinedRole = "";
 
+  ws.on("error", () => {}); // "close" follows; unhandled, it would stop the server
   ws.isAlive = true;
   ws.on("pong", () => {
     ws.isAlive = true;
@@ -74,18 +89,38 @@ wss.on("connection", (ws) => {
       send(ws, { type: "error", message: "Invalid JSON" });
       return;
     }
+    if (!message) return;
 
     if (message.type === "join") {
-      const { code, role } = message;
-      if (!code || (role !== "sender" && role !== "receiver")) {
+      const { code, role, clientId } = message;
+      if (joinedCode || typeof code !== "string" || !code || code.length > 64 || (role !== "sender" && role !== "receiver")) {
         send(ws, { type: "error", message: "Invalid join payload" });
+        return;
+      }
+
+      if (tooManyJoins(address)) {
+        send(ws, {
+          type: "error",
+          fatal: true,
+          message: "Too many connection attempts. Wait a minute and try again.",
+        });
+        return;
+      }
+
+      // Only the device already holding the slot may take it over, to reconnect.
+      const room = getRoom(code);
+      if (room[role] && room[role].clientId !== clientId) {
+        send(ws, {
+          type: "error",
+          fatal: true,
+          message: "Another device is already connected with this code.",
+        });
         return;
       }
 
       joinedCode = code;
       joinedRole = role;
-
-      const room = getRoom(code);
+      ws.clientId = clientId;
       room[role] = ws;
 
       const otherRole = role === "sender" ? "receiver" : "sender";
@@ -98,18 +133,17 @@ wss.on("connection", (ws) => {
       return;
     }
 
+    // Relay only for sockets that hold a slot, whatever the message claims.
+    const room = rooms.get(joinedCode);
+    if (!room || room[joinedRole] !== ws) return;
+    const target = joinedRole === "sender" ? room.receiver : room.sender;
+
     if (message.type === "signal") {
-      const room = rooms.get(message.code);
-      if (!room) return;
-      const target = message.role === "sender" ? room.receiver : room.sender;
       send(target, { type: "signal", data: message.data });
       return;
     }
 
     if (message.type === "fallback-internet") {
-      const room = rooms.get(message.code);
-      if (!room) return;
-      const target = message.role === "sender" ? room.receiver : room.sender;
       send(target, { type: "fallback-internet" });
     }
   });

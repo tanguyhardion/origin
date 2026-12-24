@@ -314,6 +314,28 @@ button { border: 0; color: inherit; cursor: pointer; }
   transition: width 0.35s ease;
 }
 
+.transfer-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.transfer-progress-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.transfer-progress-stats {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: #a9adbc;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Preview Queue */
 .queue-section {
   display: flex;

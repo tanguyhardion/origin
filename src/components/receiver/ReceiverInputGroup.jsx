@@ -14,7 +14,7 @@ export default function ReceiverInputGroup({
           className="server-input"
           value={connectCode}
           onChange={(event) => onChangeConnectCode(event.target.value)}
-          placeholder="Enter code or paste payload"
+          placeholder="Enter code or paste link"
           onKeyDown={(e) => {
             if (e.key === "Enter") onConnect();
           }}

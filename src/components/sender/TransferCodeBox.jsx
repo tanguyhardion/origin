@@ -1,24 +1,18 @@
 import { QRCodeSVG } from "qrcode.react";
-import { encodeTransferPayload } from "../../transferCode";
-import { normalizeServerUrl } from "../../utils";
+import { formatTransferCode, transferLink } from "../../transferCode";
 
-export default function TransferCodeBox({ transferCode, serverUrl }) {
+export default function TransferCodeBox({ transferCode }) {
   if (!transferCode) return null;
-
-  const qrPayload = encodeTransferPayload({
-    code: transferCode,
-    serverUrl: normalizeServerUrl(serverUrl),
-  });
 
   return (
     <div className="transfer-code-box">
       <div className="code-display">
         <span>TRANSFER CODE</span>
-        <strong>{transferCode}</strong>
+        <strong>{formatTransferCode(transferCode)}</strong>
       </div>
       <div className="qr-wrap">
         <QRCodeSVG
-          value={qrPayload}
+          value={transferLink(transferCode)}
           size={160}
           bgColor="#FFFFFF"
           fgColor="#000000"
@@ -26,7 +20,7 @@ export default function TransferCodeBox({ transferCode, serverUrl }) {
         />
       </div>
       <span className="qr-hint">
-        Scan with receiver camera or enter code manually.
+        Scan with the other device's camera, or enter the code there.
       </span>
     </div>
   );

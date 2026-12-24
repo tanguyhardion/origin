@@ -47,8 +47,21 @@ test("rejoins the same code after the signaling socket drops", (t) => {
   FakeSocket.all[0].onclose();
   t.mock.timers.tick(1000);
   FakeSocket.all[1].onopen();
-  assert.deepEqual(FakeSocket.all[1].sent, [{ type: "join", role: "sender", code: "ABC" }]);
+  const [{ clientId, ...join }] = FakeSocket.all[1].sent;
+  assert.ok(clientId);
+  assert.deepEqual(join, { type: "join", role: "sender", code: "ABC" });
   assert.deepEqual(events, ["reconnecting", "waiting-for-receiver"]);
+  transfer.destroy();
+});
+
+test("a refused device stops instead of reconnecting", async () => {
+  const events = [];
+  const transfer = start(events);
+  const socket = FakeSocket.all[0];
+  await socket.onmessage({ data: JSON.stringify({ type: "error", fatal: true, message: "no" }) });
+  assert.equal(socket.onclose, null);
+  assert.equal(transfer.reconnectTimer, null);
+  assert.deepEqual(events, ["failed"]);
   transfer.destroy();
 });
 
@@ -160,3 +173,33 @@ test("a file the receiver already has is confirmed without a duplicate", async (
   await sender.sendFiles([entry("a", "data"), entry("b", "data")]);
   assert.deepEqual(saved, ["b"]);
 });
+
+for (const side of ["sender", "receiver"]) {
+  test(`cancelling on the ${side} stops both sides and keeps confirmed files`, async () => {
+    const confirmed = [];
+    const progress = { sender: [], receiver: [] };
+    const peers = link({
+      sender: {
+        onConfirmed: (id) => {
+          confirmed.push(id);
+          peers[side].cancel();
+        },
+        onProgress: (value) => progress.sender.push(value),
+      },
+      receiver: { onProgress: (value) => progress.receiver.push(value) },
+    });
+    const big = { id: "big", file: new File([new Uint8Array(40 * 1024 * 1024)], "big.bin") };
+    await assert.rejects(peers.sender.sendFiles([entry("a", "data"), big]), /cancelled/);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.deepEqual(confirmed, ["a"]);
+    assert.equal(progress.sender.at(-1), null);
+    assert.equal(progress.receiver.at(-1), null);
+    assert.equal(peers.receiver.currentInbound, null);
+
+    // The same link can be used again.
+    peers.sender.onConfirmed = (id) => confirmed.push(id);
+    await peers.sender.sendFiles([entry("b", "data")]);
+    assert.deepEqual(confirmed, ["a", "b"]);
+  });
+}

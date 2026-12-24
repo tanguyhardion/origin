@@ -1,12 +1,11 @@
 import { useRef } from "react";
 import { Loader2, Plus, RefreshCcw, Send } from "lucide-react";
 import { formatStatusDescription } from "../../constants/status";
-import ProgressBar from "../common/ProgressBar";
+import TransferProgress from "../common/TransferProgress";
 import TransferCodeBox from "./TransferCodeBox";
 import QueueSection from "./QueueSection";
 
 export default function SenderView({
-  serverUrl,
   transferCode,
   status,
   progress,
@@ -17,6 +16,7 @@ export default function SenderView({
   onAddFiles,
   onClearQueue,
   onSend,
+  onCancel,
 }) {
   const fileInputRef = useRef(null);
 
@@ -38,7 +38,7 @@ export default function SenderView({
         </button>
       </div>
 
-      <TransferCodeBox transferCode={transferCode} serverUrl={serverUrl} />
+      <TransferCodeBox transferCode={transferCode} />
 
       <input
         ref={fileInputRef}
@@ -60,7 +60,7 @@ export default function SenderView({
         onClear={onClearQueue}
       />
 
-      <ProgressBar progress={progress} />
+      <TransferProgress progress={progress} onCancel={onCancel} />
 
       <button
         className="primary-button"
@@ -68,7 +68,7 @@ export default function SenderView({
         disabled={isSending || !["ready", "ready-internet"].includes(status) || queue.length === 0}
       >
         {isSending ? <Loader2 className="spin" size={19} /> : <Send size={19} />}
-        {isSending ? `Sending ${progress}%` : "Send files"}
+        {isSending ? `Sending ${progress?.percent ?? 0}%` : "Send files"}
       </button>
     </section>
   );
