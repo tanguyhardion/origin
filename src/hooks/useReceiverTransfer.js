@@ -4,7 +4,7 @@ import { parseTransferPayload } from "../transferCode";
 import { downloadFilesAsZip, normalizeServerUrl } from "../utils";
 import { ensureVideoCreationDate } from "../videoMetadata";
 
-export function useReceiverTransfer({ serverUrl, onServerUrlChange, onToast }) {
+export function useReceiverTransfer({ serverUrl, onToast }) {
   const [connectCode, setConnectCode] = useState("");
   const [status, setStatus] = useState("idle");
   const [progress, setProgress] = useState(0);
@@ -32,10 +32,6 @@ export function useReceiverTransfer({ serverUrl, onServerUrlChange, onToast }) {
       if (!parsed.code) {
         onToast?.("Enter or scan a transfer code.");
         return;
-      }
-
-      if (parsed.serverUrl && parsed.serverUrl !== serverUrl) {
-        onServerUrlChange?.(parsed.serverUrl);
       }
 
       cleanup();
@@ -73,7 +69,7 @@ export function useReceiverTransfer({ serverUrl, onServerUrlChange, onToast }) {
       transfer.connect();
       transferRef.current = transfer;
     },
-    [connectCode, serverUrl, cleanup, onServerUrlChange, onToast]
+    [connectCode, serverUrl, cleanup, onToast]
   );
 
   const toggleSelectFile = useCallback((id) => {

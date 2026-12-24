@@ -24,6 +24,19 @@ const server = app.listen(port, "0.0.0.0", () => {
 const wss = new WebSocketServer({ server });
 const rooms = new Map();
 
+// Drop sockets that vanished without closing (sleeping phones), and keep idle ones open.
+const HEARTBEAT_MS = 30000;
+setInterval(() => {
+  for (const client of wss.clients) {
+    if (!client.isAlive) {
+      client.terminate();
+      continue;
+    }
+    client.isAlive = false;
+    client.ping();
+  }
+}, HEARTBEAT_MS);
+
 function send(ws, payload) {
   if (ws && ws.readyState === ws.OPEN) {
     ws.send(JSON.stringify(payload));
@@ -47,6 +60,11 @@ function cleanupRoom(code) {
 wss.on("connection", (ws) => {
   let joinedCode = "";
   let joinedRole = "";
+
+  ws.isAlive = true;
+  ws.on("pong", () => {
+    ws.isAlive = true;
+  });
 
   ws.on("message", (raw) => {
     let message;
@@ -99,7 +117,8 @@ wss.on("connection", (ws) => {
   ws.on("close", () => {
     if (!joinedCode || !joinedRole) return;
     const room = rooms.get(joinedCode);
-    if (!room) return;
+    // A reconnected socket may already hold this slot: leave it alone.
+    if (!room || room[joinedRole] !== ws) return;
 
     room[joinedRole] = null;
     const otherRole = joinedRole === "sender" ? "receiver" : "sender";

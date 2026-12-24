@@ -12,6 +12,8 @@ export function formatStatusDescription(status, mode) {
       return mode === "receiver"
         ? "Connecting to sender (Direct LAN)..."
         : "Connecting P2P (Direct LAN)...";
+    case "reconnecting":
+      return "Reconnecting to signaling server...";
     case "retrying-internet":
       return "LAN unavailable, retrying over Internet...";
     case "connecting-internet":

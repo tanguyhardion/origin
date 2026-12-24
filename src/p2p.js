@@ -1,10 +1,12 @@
-import { normalizeServerUrl } from "./utils";
+import { normalizeServerUrl } from "./utils.js";
 
 // 64 KB chunks for max DataChannel throughput within standard SCTP packet limits
 const CHUNK_SIZE = 64 * 1024;
 const MAX_BUFFERED_AMOUNT = 4 * 1024 * 1024; // 4 MB backpressure threshold
 const LOW_BUFFER_THRESHOLD = 1024 * 1024; // 1 MB low buffer threshold
 const LAN_FALLBACK_TIMEOUT_MS = 12000;
+const RECONNECT_MIN_MS = 1000;
+const RECONNECT_MAX_MS = 10000;
 
 const INTERNET_ICE_SERVERS = [
   { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] },
@@ -24,19 +26,38 @@ export class P2PTransfer {
     this.channel = null;
     this.currentInbound = null;
     this.pendingCandidates = [];
-    this.peerReady = false;
+    // Identifies one negotiation attempt, so late messages from an older one are ignored.
+    this.session = "";
     this.usingInternetFallback = false;
     this.hasAttemptedInternetFallback = false;
     this.lanFallbackTimer = null;
+    this.reconnectTimer = null;
+    this.reconnectDelay = RECONNECT_MIN_MS;
+    this.reportedSocketError = false;
+    this.destroyed = false;
+    this.handleWake = this.handleWake.bind(this);
   }
 
   connect() {
+    globalThis.document?.addEventListener("visibilitychange", this.handleWake);
+    this.openSocket();
+  }
+
+  isLinked() {
+    return this.channel?.readyState === "open";
+  }
+
+  reportReady() {
+    this.onStatus?.(this.usingInternetFallback ? "ready-internet" : "ready");
+  }
+
+  openSocket() {
     const targetUrl = normalizeServerUrl(this.serverUrl);
+    const isHttps = typeof window !== "undefined" && window.location.protocol === "https:";
 
     try {
       this.ws = new WebSocket(targetUrl);
     } catch (err) {
-      const isHttps = typeof window !== "undefined" && window.location.protocol === "https:";
       let msg = err.message || "Failed to create WebSocket connection.";
       if (isHttps) {
         msg = "HTTPS pages require secure WebSockets (wss://). Insecure connection blocked by browser.";
@@ -47,9 +68,14 @@ export class P2PTransfer {
     }
 
     this.ws.onopen = () => {
-      this.onStatus?.(this.role === "sender" ? "waiting-for-receiver" : "connecting");
-      this.ws.send(JSON.stringify({ type: "join", code: this.code, role: this.role }));
-      this.setupPeer({ useInternetIce: false });
+      this.reconnectDelay = RECONNECT_MIN_MS;
+      this.reportedSocketError = false;
+      if (this.isLinked()) {
+        this.reportReady();
+      } else {
+        this.onStatus?.(this.role === "sender" ? "waiting-for-receiver" : "connecting");
+      }
+      this.sendMessage({ type: "join", role: this.role });
     };
 
     this.ws.onmessage = async (event) => {
@@ -60,13 +86,10 @@ export class P2PTransfer {
         return;
       }
 
-      if (message.type === "peer-ready") {
-        this.peerReady = true;
-        this.onStatus?.(this.usingInternetFallback ? "connecting-internet" : "connecting");
-        if (this.role === "sender") {
-          this.armLanFallbackTimer();
-          await this.createOffer();
-        }
+      // The receiver says whether it still has a working link, and the sender
+      // decides from that whether a new negotiation is needed.
+      if (message.type === "peer-ready" && this.role === "receiver") {
+        this.sendHello();
       }
 
       if (message.type === "fallback-internet") {
@@ -78,12 +101,19 @@ export class P2PTransfer {
       }
 
       if (message.type === "error") {
+        if (message.message === "Peer disconnected") {
+          // Only the other side's signaling socket dropped: the direct link may be fine.
+          if (this.isLinked()) return;
+          this.clearLanFallbackTimer();
+          this.onStatus?.(this.role === "sender" ? "waiting-for-receiver" : "disconnected");
+        }
         this.onError?.(message.message || "Signaling error");
       }
     };
 
     this.ws.onerror = () => {
-      const isHttps = typeof window !== "undefined" && window.location.protocol === "https:";
+      if (this.reportedSocketError || this.isLinked()) return;
+      this.reportedSocketError = true;
       const msg = isHttps
         ? `Could not connect to signaling server at "${targetUrl}". HTTPS requires a WSS signaling server.`
         : `Could not reach signaling server at "${targetUrl}". Ensure the signaling server is running (npm run server).`;
@@ -92,13 +122,35 @@ export class P2PTransfer {
 
     this.ws.onclose = () => {
       this.clearLanFallbackTimer();
-      this.onStatus?.("disconnected");
+      if (!this.isLinked()) {
+        this.onStatus?.("reconnecting");
+      }
+      this.scheduleReconnect();
     };
   }
 
-  setupPeer({ useInternetIce }) {
+  scheduleReconnect() {
+    if (this.destroyed || this.reconnectTimer) return;
+
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.openSocket();
+    }, this.reconnectDelay);
+    this.reconnectDelay = Math.min(this.reconnectDelay * 2, RECONNECT_MAX_MS);
+  }
+
+  // Coming back to the app: retry now instead of waiting out the backoff.
+  handleWake() {
+    if (document.visibilityState !== "visible" || !this.reconnectTimer) return;
+
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    this.openSocket();
+  }
+
+  setupPeer({ useInternetIce, session }) {
     this.closePeer();
-    this.pendingCandidates = [];
+    this.session = session;
     this.usingInternetFallback = useInternetIce;
 
     this.pc = new RTCPeerConnection({
@@ -118,8 +170,8 @@ export class P2PTransfer {
       const state = this.pc?.iceConnectionState;
       if (state === "connected" || state === "completed") {
         this.clearLanFallbackTimer();
-        if (this.channel && this.channel.readyState === "open") {
-          this.onStatus?.(this.usingInternetFallback ? "ready-internet" : "ready");
+        if (this.isLinked()) {
+          this.reportReady();
         } else {
           this.onStatus?.(this.usingInternetFallback ? "connected-internet" : "connected");
         }
@@ -141,8 +193,8 @@ export class P2PTransfer {
       const state = this.pc?.connectionState;
       if (state === "connected") {
         this.clearLanFallbackTimer();
-        if (this.channel && this.channel.readyState === "open") {
-          this.onStatus?.(this.usingInternetFallback ? "ready-internet" : "ready");
+        if (this.isLinked()) {
+          this.reportReady();
         } else {
           this.onStatus?.(this.usingInternetFallback ? "connected-internet" : "connected");
         }
@@ -168,6 +220,16 @@ export class P2PTransfer {
     }
   }
 
+  // Sender only: start a fresh negotiation.
+  async negotiate({ useInternetIce }) {
+    this.setupPeer({ useInternetIce, session: crypto.randomUUID() });
+    this.onStatus?.(useInternetIce ? "connecting-internet" : "connecting");
+    if (!useInternetIce) {
+      this.armLanFallbackTimer();
+    }
+    await this.createOffer();
+  }
+
   armLanFallbackTimer() {
     this.clearLanFallbackTimer();
     if (this.usingInternetFallback) return;
@@ -185,6 +247,18 @@ export class P2PTransfer {
   }
 
   closePeer() {
+    // Detach first: close events fire later and must not overwrite newer state.
+    if (this.channel) {
+      this.channel.onopen = null;
+      this.channel.onclose = null;
+      this.channel.onmessage = null;
+    }
+    if (this.pc) {
+      this.pc.onicecandidate = null;
+      this.pc.oniceconnectionstatechange = null;
+      this.pc.onconnectionstatechange = null;
+      this.pc.ondatachannel = null;
+    }
     try {
       this.channel?.close();
     } catch {
@@ -197,6 +271,7 @@ export class P2PTransfer {
     }
     this.channel = null;
     this.pc = null;
+    this.currentInbound = null;
   }
 
   async switchToInternetFallback(trigger) {
@@ -206,25 +281,16 @@ export class P2PTransfer {
     this.clearLanFallbackTimer();
 
     if (trigger !== "peer") {
-      this.sendFallbackSignal();
+      this.sendMessage({ type: "fallback-internet", role: this.role });
     }
 
     this.onError?.("Direct LAN path unavailable. Retrying over Internet route...");
     this.onStatus?.("retrying-internet");
 
-    this.setupPeer({ useInternetIce: true });
-
-    if (this.role === "sender" && this.peerReady) {
-      this.onStatus?.("connecting-internet");
-      await this.createOffer();
+    // The receiver rebuilds its side when the new offer arrives.
+    if (this.role === "sender") {
+      await this.negotiate({ useInternetIce: true });
     }
-  }
-
-  sendFallbackSignal() {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    this.ws.send(
-      JSON.stringify({ type: "fallback-internet", code: this.code, role: this.role })
-    );
   }
 
   bindChannel() {
@@ -235,11 +301,16 @@ export class P2PTransfer {
 
     this.channel.onopen = () => {
       this.clearLanFallbackTimer();
-      this.onStatus?.(this.usingInternetFallback ? "ready-internet" : "ready");
+      this.reportReady();
     };
 
     this.channel.onclose = () => {
+      this.currentInbound = null;
       this.onStatus?.("channel-closed");
+      // Ask the sender for a new link, if it is still around.
+      if (this.role === "receiver") {
+        this.sendHello();
+      }
     };
 
     const finalizeInbound = () => {
@@ -328,109 +399,133 @@ export class P2PTransfer {
   }
 
   async createOffer() {
-    if (!this.pc) return;
+    const pc = this.pc;
+    if (!pc) return;
 
     try {
-      const offer = await this.pc.createOffer();
-      await this.pc.setLocalDescription(offer);
-      this.sendSignal({ sdp: this.pc.localDescription });
+      const offer = await pc.createOffer();
+      if (pc !== this.pc) return;
+      await pc.setLocalDescription(offer);
+      if (pc !== this.pc) return;
+      this.sendSignal({ sdp: pc.localDescription, internet: this.usingInternetFallback });
     } catch (err) {
+      if (pc !== this.pc) return;
       this.onError?.(err.message || "Failed to create offer");
     }
   }
 
   async handleSignal(data) {
     if (!data) return;
-    if (!this.pc) {
-      this.setupPeer({ useInternetIce: this.usingInternetFallback });
+
+    if (data.hello) {
+      if (this.role !== "sender" || (data.linked && this.isLinked())) return;
+      this.hasAttemptedInternetFallback = false;
+      await this.negotiate({ useInternetIce: false });
+      return;
     }
 
-    if (data.sdp) {
-      try {
-        const remoteDescription = new RTCSessionDescription(data.sdp);
-        await this.pc.setRemoteDescription(remoteDescription);
-
-        if (remoteDescription.type === "offer" && !this.usingInternetFallback) {
-          this.armLanFallbackTimer();
-        }
-
-        // Process any queued candidates that arrived before setRemoteDescription
-        while (this.pendingCandidates.length > 0) {
-          const cand = this.pendingCandidates.shift();
-          try {
-            await this.pc.addIceCandidate(new RTCIceCandidate(cand));
-          } catch (e) {
-            console.warn("Could not add queued ICE candidate:", e);
-          }
-        }
-
-        if (remoteDescription.type === "offer") {
-          const answer = await this.pc.createAnswer();
-          await this.pc.setLocalDescription(answer);
-          this.sendSignal({ sdp: this.pc.localDescription });
-        }
-      } catch (err) {
-        this.onError?.(err.message || "SDP signaling error");
-      }
+    if (this.role === "receiver" && data.sdp?.type === "offer") {
+      this.hasAttemptedInternetFallback = Boolean(data.internet);
+      this.setupPeer({ useInternetIce: Boolean(data.internet), session: data.session });
+      this.onStatus?.(data.internet ? "connecting-internet" : "connecting");
     }
 
     if (data.candidate) {
-      if (!this.pc || !this.pc.remoteDescription || !this.pc.remoteDescription.type) {
-        this.pendingCandidates.push(data.candidate);
+      // Candidates can arrive before the description they belong to.
+      if (data.session !== this.session || !this.pc?.remoteDescription?.type) {
+        this.pendingCandidates.push(data);
       } else {
-        try {
-          await this.pc.addIceCandidate(new RTCIceCandidate(data.candidate));
-        } catch (e) {
-          console.warn("Could not add ICE candidate:", e);
-        }
+        await this.addCandidate(data.candidate);
       }
     }
+
+    const pc = this.pc;
+    if (!data.sdp || !pc || data.session !== this.session) return;
+
+    try {
+      const remoteDescription = new RTCSessionDescription(data.sdp);
+      await pc.setRemoteDescription(remoteDescription);
+      if (pc !== this.pc) return;
+
+      if (remoteDescription.type === "offer" && !this.usingInternetFallback) {
+        this.armLanFallbackTimer();
+      }
+
+      const queued = this.pendingCandidates.filter((entry) => entry.session === data.session);
+      this.pendingCandidates = [];
+      for (const entry of queued) {
+        await this.addCandidate(entry.candidate);
+      }
+      if (pc !== this.pc) return;
+
+      if (remoteDescription.type === "offer") {
+        const answer = await pc.createAnswer();
+        if (pc !== this.pc) return;
+        await pc.setLocalDescription(answer);
+        if (pc !== this.pc) return;
+        this.sendSignal({ sdp: pc.localDescription });
+      }
+    } catch (err) {
+      if (pc !== this.pc) return;
+      this.onError?.(err.message || "SDP signaling error");
+    }
+  }
+
+  async addCandidate(candidate) {
+    try {
+      await this.pc?.addIceCandidate(new RTCIceCandidate(candidate));
+    } catch (e) {
+      console.warn("Could not add ICE candidate:", e);
+    }
+  }
+
+  sendMessage(message) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ ...message, code: this.code }));
   }
 
   sendSignal(data) {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    this.ws.send(JSON.stringify({ type: "signal", code: this.code, role: this.role, data }));
+    this.sendMessage({
+      type: "signal",
+      role: this.role,
+      data: { ...data, session: this.session },
+    });
   }
 
-  async waitForBuffer() {
-    if (!this.channel || this.channel.bufferedAmount < MAX_BUFFERED_AMOUNT) {
-      return;
+  sendHello() {
+    this.sendMessage({
+      type: "signal",
+      role: this.role,
+      data: { hello: true, linked: this.isLinked() },
+    });
+  }
+
+  assertSending(channel) {
+    if (this.destroyed || channel !== this.channel || channel.readyState !== "open") {
+      throw new Error("Connection lost during transfer. Your files are still queued.");
     }
-    return new Promise((resolve) => {
-      let resolved = false;
-      const done = () => {
-        if (!resolved) {
-          resolved = true;
-          this.channel?.removeEventListener("bufferedamountlow", done);
-          resolve();
-        }
-      };
-
-      this.channel?.addEventListener("bufferedamountlow", done);
-
-      const checkInterval = setInterval(() => {
-        if (!this.channel || this.channel.bufferedAmount <= LOW_BUFFER_THRESHOLD) {
-          clearInterval(checkInterval);
-          done();
-        }
-      }, 5);
-    });
   }
 
-  async drainBuffer() {
-    if (!this.channel || this.channel.bufferedAmount === 0) return;
-    return new Promise((resolve) => {
-      const checkInterval = setInterval(() => {
-        if (!this.channel || this.channel.bufferedAmount === 0) {
-          clearInterval(checkInterval);
+  // Resolves once the send buffer is down to `target` bytes; rejects if the channel is lost.
+  async waitForBuffer(channel, target) {
+    while (channel.bufferedAmount > target) {
+      this.assertSending(channel);
+      await new Promise((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          channel.removeEventListener("bufferedamountlow", done);
           resolve();
-        }
-      }, 5);
-    });
+        };
+        const timer = setTimeout(done, 5);
+        channel.addEventListener("bufferedamountlow", done);
+      });
+    }
+    this.assertSending(channel);
   }
 
   async sendFiles(files) {
-    if (!this.channel || this.channel.readyState !== "open") {
+    const channel = this.channel;
+    if (!channel || channel.readyState !== "open") {
       throw new Error("Peer connection is not ready");
     }
 
@@ -438,8 +533,8 @@ export class P2PTransfer {
     let sentBytes = 0;
 
     for (const file of files) {
-      await this.drainBuffer();
-      this.channel.send(
+      await this.waitForBuffer(channel, 0);
+      channel.send(
         JSON.stringify({
           type: "file-meta",
           name: file.name,
@@ -450,29 +545,40 @@ export class P2PTransfer {
       );
 
       for (let offset = 0; offset < file.size; offset += CHUNK_SIZE) {
-        await this.waitForBuffer();
+        if (channel.bufferedAmount >= MAX_BUFFERED_AMOUNT) {
+          await this.waitForBuffer(channel, LOW_BUFFER_THRESHOLD);
+        }
 
         const chunk = file.slice(offset, offset + CHUNK_SIZE);
         const data = await chunk.arrayBuffer();
 
-        this.channel.send(data);
+        this.assertSending(channel);
+        channel.send(data);
         sentBytes += data.byteLength;
         const percent = totalBytes ? Math.min(100, Math.round((sentBytes / totalBytes) * 100)) : 0;
         this.onProgress?.({ direction: "send", fileName: file.name, percent });
       }
 
-      await this.drainBuffer();
-      this.channel.send(JSON.stringify({ type: "file-end" }));
-      await this.drainBuffer();
+      await this.waitForBuffer(channel, 0);
+      channel.send(JSON.stringify({ type: "file-end" }));
+      await this.waitForBuffer(channel, 0);
     }
   }
 
   destroy() {
+    this.destroyed = true;
+    globalThis.document?.removeEventListener("visibilitychange", this.handleWake);
     this.clearLanFallbackTimer();
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
     this.closePeer();
-    this.ws?.close();
+    if (this.ws) {
+      this.ws.onopen = null;
+      this.ws.onmessage = null;
+      this.ws.onerror = null;
+      this.ws.onclose = null;
+      this.ws.close();
+    }
     this.pendingCandidates = [];
   }
 }
-
-

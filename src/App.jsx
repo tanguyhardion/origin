@@ -12,7 +12,8 @@ import QrScannerModal from "./components/qr/QrScannerModal";
 
 export default function App() {
   const [mode, setMode] = useLocalStorage("origin_mode", "sender");
-  const [serverUrl, setServerUrl] = useLocalStorage("origin_server_url", defaultServerUrl);
+  // Not persisted: a scanned code's server applies to that connection only.
+  const [serverUrl] = useState(defaultServerUrl);
   const [isScannerOpen, setIsScannerOpen] = useState(false);
 
   const { toast, showToast, clearToast } = useToast(3500);
@@ -24,7 +25,6 @@ export default function App() {
 
   const receiver = useReceiverTransfer({
     serverUrl,
-    onServerUrlChange: setServerUrl,
     onToast: showToast,
   });
 

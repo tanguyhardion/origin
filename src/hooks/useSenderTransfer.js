@@ -106,6 +106,7 @@ export function useSenderTransfer({ serverUrl, onToast }) {
       setQueue([]);
       onToast?.("Transfer complete.");
     } catch (error) {
+      setProgress(0);
       onToast?.(error.message || "Transfer failed.");
     } finally {
       setIsSending(false);
