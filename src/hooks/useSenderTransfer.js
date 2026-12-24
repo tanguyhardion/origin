@@ -82,6 +82,12 @@ export function useSenderTransfer({ serverUrl, onToast }) {
       onStatus: setStatus,
       onError: (message) => onToast?.(message),
       onProgress: ({ percent }) => setProgress(percent),
+      onConfirmed: (id) =>
+        setQueue((current) => {
+          const entry = current.find((item) => item.id === id);
+          if (entry) URL.revokeObjectURL(entry.previewUrl);
+          return current.filter((item) => item.id !== id);
+        }),
     });
 
     transfer.connect();
@@ -101,10 +107,9 @@ export function useSenderTransfer({ serverUrl, onToast }) {
 
     setIsSending(true);
     try {
-      await transfer.sendFiles(queue.map((entry) => entry.file));
-      queue.forEach((entry) => URL.revokeObjectURL(entry.previewUrl));
-      setQueue([]);
-      onToast?.("Transfer complete.");
+      // Each file leaves the queue once the receiver confirms it.
+      await transfer.sendFiles(queue);
+      onToast?.("Transfer complete. The receiver has every file.");
     } catch (error) {
       setProgress(0);
       onToast?.(error.message || "Transfer failed.");

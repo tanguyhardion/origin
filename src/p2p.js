@@ -1,9 +1,14 @@
+import { memoryWriter } from "./fileStore.js";
 import { normalizeServerUrl } from "./utils.js";
 
 // 64 KB chunks for max DataChannel throughput within standard SCTP packet limits
 const CHUNK_SIZE = 64 * 1024;
 const MAX_BUFFERED_AMOUNT = 4 * 1024 * 1024; // 4 MB backpressure threshold
 const LOW_BUFFER_THRESHOLD = 1024 * 1024; // 1 MB low buffer threshold
+// Most data that may be in flight before the receiver has stored it, so a slow
+// disk can't make unsaved data pile up in the receiver's memory.
+const MAX_UNSTORED_BYTES = 16 * 1024 * 1024;
+const STORED_REPORT_BYTES = 1024 * 1024;
 const LAN_FALLBACK_TIMEOUT_MS = 12000;
 const RECONNECT_MIN_MS = 1000;
 const RECONNECT_MAX_MS = 10000;
@@ -13,7 +18,18 @@ const INTERNET_ICE_SERVERS = [
 ];
 
 export class P2PTransfer {
-  constructor({ code, role, serverUrl, onStatus, onError, onFile, onProgress }) {
+  constructor({
+    code,
+    role,
+    serverUrl,
+    onStatus,
+    onError,
+    onFile,
+    onProgress,
+    onConfirmed,
+    hasFile = () => false,
+    openWriter = memoryWriter,
+  }) {
     this.code = code;
     this.role = role;
     this.serverUrl = serverUrl;
@@ -21,10 +37,18 @@ export class P2PTransfer {
     this.onError = onError;
     this.onFile = onFile;
     this.onProgress = onProgress;
+    this.onConfirmed = onConfirmed;
+    this.hasFile = hasFile;
+    this.openWriter = openWriter;
     this.ws = null;
     this.pc = null;
     this.channel = null;
     this.currentInbound = null;
+    this.storedSinceReport = 0;
+    this.outbound = null;
+    this.unstoredBytes = 0;
+    this.peerConfirms = false;
+    this.wakeSender = null;
     this.pendingCandidates = [];
     // Identifies one negotiation attempt, so late messages from an older one are ignored.
     this.session = "";
@@ -271,7 +295,9 @@ export class P2PTransfer {
     }
     this.channel = null;
     this.pc = null;
-    this.currentInbound = null;
+    this.dropInbound();
+    this.storedSinceReport = 0;
+    this.unstoredBytes = 0;
   }
 
   async switchToInternetFallback(trigger) {
@@ -305,7 +331,7 @@ export class P2PTransfer {
     };
 
     this.channel.onclose = () => {
-      this.currentInbound = null;
+      this.dropInbound();
       this.onStatus?.("channel-closed");
       // Ask the sender for a new link, if it is still around.
       if (this.role === "receiver") {
@@ -313,89 +339,120 @@ export class P2PTransfer {
       }
     };
 
-    const finalizeInbound = () => {
-      if (!this.currentInbound) return;
-      const { name, size, type, lastModified, chunks } = this.currentInbound;
-
-      const blob = new Blob(chunks, { type: type || "application/octet-stream" });
-      this.onFile?.({ name, size, type, lastModified, blob });
-      this.onProgress?.({
-        direction: "receive",
-        fileName: name,
-        percent: 100,
-      });
-      this.currentInbound = null;
-    };
-
-    const checkAndFinalize = () => {
-      if (!this.currentInbound) return;
-      const { size, received, hasEndSignal } = this.currentInbound;
-
-      if (received >= size || hasEndSignal) {
-        finalizeInbound();
-      }
-    };
-
-    this.channel.onmessage = (event) => {
-      if (typeof event.data === "string") {
-        let message;
-        try {
-          message = JSON.parse(event.data);
-        } catch {
-          return;
-        }
-
-        if (message.type === "file-meta") {
-          this.currentInbound = {
-            name: message.name,
-            type: message.mimeType,
-            size: message.size,
-            lastModified: message.lastModified,
-            received: 0,
-            chunks: [],
-            hasEndSignal: false,
-          };
-          this.onProgress?.({
-            direction: "receive",
-            fileName: message.name,
-            percent: 0,
-          });
-        }
-
-        if (message.type === "file-end" && this.currentInbound) {
-          this.currentInbound.hasEndSignal = true;
-          checkAndFinalize();
-        }
-
+    const channel = this.channel;
+    channel.onmessage = ({ data }) => {
+      if (typeof data !== "string") {
+        this.receiveChunk(channel, data);
         return;
       }
 
-      if (!this.currentInbound) return;
+      let message;
+      try {
+        message = JSON.parse(data);
+      } catch {
+        return;
+      }
 
-      const handleDataBuffer = (buffer) => {
-        if (!this.currentInbound) return;
-        this.currentInbound.chunks.push(buffer);
-        this.currentInbound.received += buffer.byteLength;
-
-        const percent = this.currentInbound.size
-          ? Math.min(100, Math.round((this.currentInbound.received / this.currentInbound.size) * 100))
-          : 0;
-
-        this.onProgress?.({
-          direction: "receive",
-          fileName: this.currentInbound.name,
-          percent,
-        });
-
-        checkAndFinalize();
-      };
-
-      if (event.data instanceof ArrayBuffer) {
-        handleDataBuffer(event.data);
-      } else if (event.data instanceof Blob) {
-        event.data.arrayBuffer().then(handleDataBuffer);
+      if (message.type === "file-meta") this.startInbound(channel, message);
+      if (message.type === "file-end") this.finishInbound(channel);
+      if (["stored", "file-ack", "file-error"].includes(message.type)) {
+        this.handleReceipt(message);
       }
     };
+  }
+
+  // --- Receiving ---
+
+  sendControl(channel, message) {
+    if (channel.readyState !== "open") return;
+    channel.send(JSON.stringify(message));
+  }
+
+  // Discards a partly received file.
+  dropInbound() {
+    this.currentInbound?.writer.abort().catch(() => {});
+    this.currentInbound = null;
+  }
+
+  startInbound(channel, { id, name, mimeType, size, lastModified }) {
+    this.dropInbound();
+
+    // Already saved, but the connection dropped before the sender heard about it.
+    if (this.hasFile(id)) {
+      this.sendControl(channel, { type: "file-ack", id });
+      return;
+    }
+
+    this.currentInbound = {
+      id,
+      name,
+      type: mimeType,
+      size,
+      lastModified,
+      received: 0,
+      failed: false,
+      writer: this.openWriter(),
+    };
+    this.onProgress?.({ direction: "receive", fileName: name, percent: 0 });
+  }
+
+  async receiveChunk(channel, buffer) {
+    const inbound = this.currentInbound;
+    const { byteLength } = buffer;
+
+    if (inbound) {
+      inbound.received += byteLength;
+      const percent = inbound.size
+        ? Math.min(100, Math.round((inbound.received / inbound.size) * 100))
+        : 0;
+      this.onProgress?.({ direction: "receive", fileName: inbound.name, percent });
+
+      try {
+        await inbound.writer.write(buffer);
+      } catch (err) {
+        this.failInbound(channel, inbound, err);
+      }
+    }
+
+    // Discarded data counts too: it no longer takes up memory here.
+    if (channel !== this.channel) return;
+    this.storedSinceReport += byteLength;
+    if (this.storedSinceReport >= STORED_REPORT_BYTES) {
+      this.sendControl(channel, { type: "stored", bytes: this.storedSinceReport });
+      this.storedSinceReport = 0;
+    }
+  }
+
+  async finishInbound(channel) {
+    const inbound = this.currentInbound;
+    if (!inbound) return;
+    this.currentInbound = null;
+
+    const { id, name, size, type, lastModified, writer } = inbound;
+    try {
+      const { blob, remove } = await writer.close(type || "application/octet-stream");
+      if (blob.size !== size) throw new Error("the file is incomplete");
+      await this.onFile?.({ id, name, size, type, lastModified, blob, remove });
+      this.onProgress?.({ direction: "receive", fileName: name, percent: 100 });
+      this.sendControl(channel, { type: "file-ack", id });
+    } catch (err) {
+      this.failInbound(channel, inbound, err);
+    }
+  }
+
+  failInbound(channel, inbound, err) {
+    // Writes of a dropped file fail too; only a live one is worth reporting.
+    if (inbound.failed || channel !== this.channel) return;
+    inbound.failed = true;
+    if (this.currentInbound === inbound) this.currentInbound = null;
+    inbound.writer.abort().catch(() => {});
+
+    const reason =
+      err?.name === "QuotaExceededError"
+        ? "not enough free storage"
+        : err?.message || "unknown error";
+    this.onError?.(`Could not save "${inbound.name}": ${reason}.`);
+    this.sendControl(channel, { type: "file-error", id: inbound.id, reason });
   }
 
   async createOffer() {
@@ -418,7 +475,9 @@ export class P2PTransfer {
     if (!data) return;
 
     if (data.hello) {
-      if (this.role !== "sender" || (data.linked && this.isLinked())) return;
+      if (this.role !== "sender") return;
+      this.peerConfirms = Boolean(data.confirms);
+      if (data.linked && this.isLinked()) return;
       this.hasAttemptedInternetFallback = false;
       await this.negotiate({ useInternetIce: false });
       return;
@@ -496,72 +555,132 @@ export class P2PTransfer {
     this.sendMessage({
       type: "signal",
       role: this.role,
-      data: { hello: true, linked: this.isLinked() },
+      data: { hello: true, linked: this.isLinked(), confirms: true },
     });
+  }
+
+  // --- Sending ---
+
+  handleReceipt(message) {
+    if (message.type === "stored") {
+      this.unstoredBytes -= message.bytes;
+    }
+
+    const file = this.outbound?.files.get(message.id);
+    if (message.type === "file-ack" && file && !file.confirmed) {
+      file.confirmed = true;
+      this.outbound.confirmedBytes += file.size;
+      this.onConfirmed?.(message.id);
+    }
+    if (message.type === "file-error" && file) {
+      this.outbound.error = new Error(
+        `The receiver could not save "${file.name}": ${message.reason}.`
+      );
+    }
+
+    this.reportSendProgress();
+    this.wakeSender?.();
+  }
+
+  // Counts what the receiver has stored, not what has merely left this device.
+  reportSendProgress() {
+    if (!this.outbound) return;
+    const { totalBytes, sentBytes, confirmedBytes } = this.outbound;
+    const stored = Math.max(confirmedBytes, sentBytes - this.unstoredBytes, 0);
+    const percent = totalBytes ? Math.min(100, Math.floor((stored / totalBytes) * 100)) : 0;
+    this.onProgress?.({ direction: "send", percent });
   }
 
   assertSending(channel) {
     if (this.destroyed || channel !== this.channel || channel.readyState !== "open") {
-      throw new Error("Connection lost during transfer. Your files are still queued.");
+      throw new Error("Connection lost. Files that didn't arrive are still queued.");
     }
+    if (this.outbound?.error) throw this.outbound.error;
   }
 
-  // Resolves once the send buffer is down to `target` bytes; rejects if the channel is lost.
-  async waitForBuffer(channel, target) {
-    while (channel.bufferedAmount > target) {
-      this.assertSending(channel);
+  // Resolves once `isDone` holds; rejects if the channel is lost or a file fails.
+  async waitUntil(channel, isDone) {
+    this.assertSending(channel);
+    while (!isDone()) {
       await new Promise((resolve) => {
         const done = () => {
           clearTimeout(timer);
           channel.removeEventListener("bufferedamountlow", done);
+          this.wakeSender = null;
           resolve();
         };
-        const timer = setTimeout(done, 5);
+        // The timer only catches a lost channel, which wakes nothing.
+        const timer = setTimeout(done, 50);
         channel.addEventListener("bufferedamountlow", done);
+        this.wakeSender = done;
       });
+      this.assertSending(channel);
     }
-    this.assertSending(channel);
   }
 
-  async sendFiles(files) {
+  // Sends `[{ id, file }]` and resolves once the receiver has saved every file.
+  async sendFiles(entries) {
     const channel = this.channel;
     if (!channel || channel.readyState !== "open") {
       throw new Error("Peer connection is not ready");
     }
+    if (!this.peerConfirms) {
+      throw new Error("The other device runs an older version of Origin. Reload it there and reconnect.");
+    }
 
-    const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
-    let sentBytes = 0;
+    const outbound = {
+      files: new Map(
+        entries.map(({ id, file }) => [id, { name: file.name, size: file.size, confirmed: false }])
+      ),
+      totalBytes: entries.reduce((sum, { file }) => sum + file.size, 0),
+      sentBytes: 0,
+      confirmedBytes: 0,
+      error: null,
+    };
+    this.outbound = outbound;
+    this.reportSendProgress();
 
-    for (const file of files) {
-      await this.waitForBuffer(channel, 0);
-      channel.send(
-        JSON.stringify({
-          type: "file-meta",
-          name: file.name,
-          mimeType: file.type,
-          size: file.size,
-          lastModified: file.lastModified,
-        })
-      );
+    try {
+      for (const { id, file } of entries) {
+        this.assertSending(channel);
+        channel.send(
+          JSON.stringify({
+            type: "file-meta",
+            id,
+            name: file.name,
+            mimeType: file.type,
+            size: file.size,
+            lastModified: file.lastModified,
+          })
+        );
 
-      for (let offset = 0; offset < file.size; offset += CHUNK_SIZE) {
-        if (channel.bufferedAmount >= MAX_BUFFERED_AMOUNT) {
-          await this.waitForBuffer(channel, LOW_BUFFER_THRESHOLD);
+        for (let offset = 0; offset < file.size; offset += CHUNK_SIZE) {
+          // The receiver already had it from an earlier attempt.
+          if (outbound.files.get(id).confirmed) break;
+
+          if (channel.bufferedAmount >= MAX_BUFFERED_AMOUNT) {
+            await this.waitUntil(channel, () => channel.bufferedAmount <= LOW_BUFFER_THRESHOLD);
+          }
+          if (this.unstoredBytes >= MAX_UNSTORED_BYTES) {
+            await this.waitUntil(channel, () => this.unstoredBytes < MAX_UNSTORED_BYTES);
+          }
+
+          const data = await file.slice(offset, offset + CHUNK_SIZE).arrayBuffer();
+
+          this.assertSending(channel);
+          channel.send(data);
+          outbound.sentBytes += data.byteLength;
+          this.unstoredBytes += data.byteLength;
         }
 
-        const chunk = file.slice(offset, offset + CHUNK_SIZE);
-        const data = await chunk.arrayBuffer();
-
-        this.assertSending(channel);
-        channel.send(data);
-        sentBytes += data.byteLength;
-        const percent = totalBytes ? Math.min(100, Math.round((sentBytes / totalBytes) * 100)) : 0;
-        this.onProgress?.({ direction: "send", fileName: file.name, percent });
+        channel.send(JSON.stringify({ type: "file-end", id }));
       }
 
-      await this.waitForBuffer(channel, 0);
-      channel.send(JSON.stringify({ type: "file-end" }));
-      await this.waitForBuffer(channel, 0);
+      await this.waitUntil(channel, () =>
+        [...outbound.files.values()].every((file) => file.confirmed)
+      );
+    } finally {
+      if (this.outbound === outbound) this.outbound = null;
     }
   }
 

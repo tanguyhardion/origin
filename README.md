@@ -4,7 +4,7 @@ Origin is a mobile-first direct transfer app for moving original photos and vide
 
 By default, Origin attempts a direct LAN path (shared WiFi/hotspot) for fastest transfer. If LAN peer connectivity fails, it automatically retries through an Internet-capable WebRTC path.
 
-Files do **not** pass through cloud storage. They are transferred over WebRTC data channels and downloaded directly on the receiver device.
+Files do **not** pass through cloud storage. They are transferred over WebRTC data channels directly to the receiver device.
 
 ## Project structure
 
@@ -36,7 +36,8 @@ npm run dev
 1. Sender starts a session and gets a QR transfer code.
 2. Receiver enters the code (or QR payload) and connects through the signaling server.
 3. After WebRTC connection is established, files stream directly between peers.
-4. Received files are immediately downloaded to the receiving device.
+4. The receiver writes each file to the browser's private storage as it arrives, then confirms it. The sender keeps unconfirmed files queued.
+5. Save files from the receiver's list. They are removed from browser storage when cleared, or the next time Origin opens after the tab is closed.
 
 ## Notes
 

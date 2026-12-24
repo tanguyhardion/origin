@@ -75,6 +75,88 @@ test("sending fails instead of hanging when the channel closes", async () => {
     close() {},
   };
   transfer.channel = channel;
-  await assert.rejects(transfer.sendFiles([new File(["data"], "a.txt")]), /Connection lost/);
+  transfer.peerConfirms = true;
+  await assert.rejects(transfer.sendFiles([entry("a", "data")]), /Connection lost/);
   transfer.destroy();
+});
+
+function entry(id, text) {
+  return { id, file: new File([text], `${id}.txt`) };
+}
+
+// Joins a sender and a receiver with an in-memory channel.
+function link({ sender: senderOptions, receiver: receiverOptions }) {
+  const make = (role, options) => new P2PTransfer({ code: "ABC", role, serverUrl: "", ...options });
+  const sender = make("sender", senderOptions);
+  const receiver = make("receiver", receiverOptions);
+  const channel = (peer) => ({
+    readyState: "open",
+    bufferedAmount: 0,
+    send: (data) => queueMicrotask(() => peer.channel?.onmessage({ data })),
+    addEventListener() {},
+    removeEventListener() {},
+    close() {},
+  });
+  sender.channel = channel(receiver);
+  receiver.channel = channel(sender);
+  sender.bindChannel();
+  receiver.bindChannel();
+  sender.peerConfirms = true;
+  return { sender, receiver };
+}
+
+test("sending resolves only after every file is saved and confirmed", async () => {
+  const saved = [];
+  const confirmed = [];
+  const { sender } = link({
+    sender: { onConfirmed: (id) => confirmed.push(id) },
+    receiver: {
+      onFile: async ({ id, blob }) => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        saved.push([id, await blob.text()]);
+      },
+    },
+  });
+  const big = "x".repeat(200 * 1024);
+  await sender.sendFiles([entry("a", big), entry("empty", ""), entry("b", "hello")]);
+  assert.deepEqual(Object.fromEntries(saved), { a: big, empty: "", b: "hello" });
+  assert.deepEqual([...confirmed].sort(), ["a", "b", "empty"]);
+});
+
+test("a transfer larger than the unstored window completes", async () => {
+  let size = 0;
+  const { sender } = link({ sender: {}, receiver: { onFile: ({ blob }) => (size = blob.size) } });
+  const file = new File([new Uint8Array(40 * 1024 * 1024)], "big.bin");
+  await sender.sendFiles([{ id: "big", file }]);
+  assert.equal(size, file.size);
+});
+
+test("a file the receiver cannot save is reported and never confirmed", async () => {
+  const confirmed = [];
+  const { sender } = link({
+    sender: { onConfirmed: (id) => confirmed.push(id) },
+    receiver: {
+      openWriter: () => ({
+        write: async () => {
+          throw new DOMException("full", "QuotaExceededError");
+        },
+        close: async () => {
+          throw new Error("closed");
+        },
+        abort: async () => {},
+      }),
+    },
+  });
+  await assert.rejects(sender.sendFiles([entry("a", "data")]), /not enough free storage/);
+  assert.deepEqual(confirmed, []);
+});
+
+test("a file the receiver already has is confirmed without a duplicate", async () => {
+  const saved = [];
+  const { sender } = link({
+    sender: {},
+    receiver: { hasFile: (id) => id === "a", onFile: ({ id }) => saved.push(id) },
+  });
+  await sender.sendFiles([entry("a", "data"), entry("b", "data")]);
+  assert.deepEqual(saved, ["b"]);
 });

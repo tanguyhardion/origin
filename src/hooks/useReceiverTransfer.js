@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from "react";
+import { openFileWriter, prepareFileStore } from "../fileStore";
 import { P2PTransfer } from "../p2p";
 import { parseTransferPayload } from "../transferCode";
 import { downloadFilesAsZip, normalizeServerUrl } from "../utils";
@@ -13,6 +14,7 @@ export function useReceiverTransfer({ serverUrl, onToast }) {
   const [selectedIds, setSelectedIds] = useState(new Set());
 
   const transferRef = useRef(null);
+  const receivedIdsRef = useRef(new Set());
 
   const cleanup = useCallback(() => {
     transferRef.current?.destroy();
@@ -20,6 +22,7 @@ export function useReceiverTransfer({ serverUrl, onToast }) {
   }, []);
 
   useEffect(() => {
+    prepareFileStore();
     return () => {
       cleanup();
     };
@@ -47,6 +50,8 @@ export function useReceiverTransfer({ serverUrl, onToast }) {
         onStatus: setStatus,
         onError: (message) => onToast?.(message),
         onProgress: ({ percent }) => setProgress(percent),
+        openWriter: openFileWriter,
+        hasFile: (id) => receivedIdsRef.current.has(id),
         onFile: async (file) => {
           const fileId = crypto.randomUUID();
           const blob = await ensureVideoCreationDate(file.blob, file);
@@ -58,7 +63,9 @@ export function useReceiverTransfer({ serverUrl, onToast }) {
             blob,
             lastModified: file.lastModified,
             receivedAt: new Date(),
+            remove: file.remove,
           };
+          receivedIdsRef.current.add(file.id);
 
           setReceived((current) => [fileRecord, ...current]);
           setSelectedIds((current) => new Set([...current, fileId]));
@@ -113,9 +120,11 @@ export function useReceiverTransfer({ serverUrl, onToast }) {
   }, [received, selectedIds, onToast]);
 
   const clearReceived = useCallback(() => {
+    received.forEach((file) => file.remove());
+    receivedIdsRef.current.clear();
     setReceived([]);
     setSelectedIds(new Set());
-  }, []);
+  }, [received]);
 
   return {
     connectCode,
