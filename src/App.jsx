@@ -90,6 +90,7 @@ export default function App() {
             transferCode={sender.transferCode}
             status={sender.status}
             progress={sender.progress}
+            linkReport={sender.linkReport}
             isSending={sender.isSending}
             queue={sender.queue}
             totalBytes={sender.totalBytes}
@@ -104,6 +105,7 @@ export default function App() {
             connectCode={receiver.connectCode}
             status={receiver.status}
             progress={receiver.progress}
+            linkReport={receiver.linkReport}
             received={receiver.received}
             selectedIds={receiver.selectedIds}
             isZipping={receiver.isZipping}

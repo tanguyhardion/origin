@@ -237,6 +237,13 @@ button { border: 0; color: inherit; cursor: pointer; }
   font-size: 12.5px;
 }
 
+.link-report {
+  margin: 0;
+  color: #a4a9bb;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
 /* Add Button */
 .add-button {
   min-height: 68px;

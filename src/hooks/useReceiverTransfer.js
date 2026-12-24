@@ -9,6 +9,7 @@ export function useReceiverTransfer({ serverUrl, onToast }) {
   const [connectCode, setConnectCode] = useState("");
   const [status, setStatus] = useState("idle");
   const [progress, setProgress] = useState(null);
+  const [linkReport, setLinkReport] = useState("");
   const [isZipping, setIsZipping] = useState(false);
   const [received, setReceived] = useState([]);
   const [selectedIds, setSelectedIds] = useState(new Set());
@@ -40,6 +41,7 @@ export function useReceiverTransfer({ serverUrl, onToast }) {
       cleanup();
       setStatus("connecting");
       setProgress(null);
+      setLinkReport("");
 
       const activeServerUrl = normalizeServerUrl(parsed.serverUrl || serverUrl);
 
@@ -50,6 +52,7 @@ export function useReceiverTransfer({ serverUrl, onToast }) {
         onStatus: setStatus,
         onError: (message) => onToast?.(message),
         onProgress: setProgress,
+        onLinkReport: setLinkReport,
         openWriter: openFileWriter,
         hasFile: (id) => receivedIdsRef.current.has(id),
         onFile: async (file) => {
@@ -134,6 +137,7 @@ export function useReceiverTransfer({ serverUrl, onToast }) {
     status,
     setStatus,
     progress,
+    linkReport,
     isZipping,
     received,
     selectedIds,

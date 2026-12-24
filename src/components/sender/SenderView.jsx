@@ -9,6 +9,7 @@ export default function SenderView({
   transferCode,
   status,
   progress,
+  linkReport,
   isSending,
   queue,
   totalBytes,
@@ -59,6 +60,8 @@ export default function SenderView({
         totalBytes={totalBytes}
         onClear={onClearQueue}
       />
+
+      {linkReport && <p className="link-report">{linkReport}</p>}
 
       <TransferProgress progress={progress} onCancel={onCancel} />
 

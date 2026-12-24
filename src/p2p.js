@@ -1,4 +1,5 @@
 import { memoryWriter } from "./fileStore.js";
+import { countChecks, formatLanReport } from "./linkReport.js";
 import { ProgressMeter } from "./progressMeter.js";
 import { normalizeServerUrl } from "./utils.js";
 
@@ -40,6 +41,7 @@ export class P2PTransfer {
     onFile,
     onProgress,
     onConfirmed,
+    onLinkReport,
     hasFile = () => false,
     openWriter = memoryWriter,
   }) {
@@ -51,6 +53,7 @@ export class P2PTransfer {
     this.onFile = onFile;
     this.onProgress = onProgress;
     this.onConfirmed = onConfirmed;
+    this.onLinkReport = onLinkReport;
     this.hasFile = hasFile;
     this.openWriter = openWriter;
     this.ws = null;
@@ -70,6 +73,9 @@ export class P2PTransfer {
     this.usingInternetFallback = false;
     this.hasAttemptedInternetFallback = false;
     this.lanFallbackTimer = null;
+    this.checksTimer = null;
+    // What the current attempt had to work with, to explain a LAN failure.
+    this.attempt = { local: [], remote: [], checks: null };
     this.reconnectTimer = null;
     this.reconnectDelay = RECONNECT_MIN_MS;
     this.reportedSocketError = false;
@@ -218,6 +224,8 @@ export class P2PTransfer {
     this.closePeer();
     this.session = session;
     this.usingInternetFallback = useInternetIce;
+    this.attempt = { local: [], remote: [], checks: null };
+    if (!useInternetIce) this.onLinkReport?.("");
 
     this.pc = new RTCPeerConnection({
       iceServers: useInternetIce ? INTERNET_ICE_SERVERS : [],
@@ -228,6 +236,7 @@ export class P2PTransfer {
         const candidatePayload = event.candidate.toJSON
           ? event.candidate.toJSON()
           : event.candidate;
+        this.attempt.local.push(candidatePayload.candidate);
         this.sendSignal({ candidate: candidatePayload });
       }
     };
@@ -303,9 +312,21 @@ export class P2PTransfer {
     this.lanFallbackTimer = setTimeout(() => {
       this.switchToInternetFallback("timeout");
     }, LAN_FALLBACK_TIMEOUT_MS);
+
+    // Sampled as it goes: the stats are gone once the connection is replaced.
+    const { pc, attempt } = this;
+    this.checksTimer = setInterval(async () => {
+      try {
+        attempt.checks = await countChecks(pc);
+      } catch {
+        // Closed meanwhile: keep the last sample.
+      }
+    }, 1000);
   }
 
   clearLanFallbackTimer() {
+    clearInterval(this.checksTimer);
+    this.checksTimer = null;
     if (this.lanFallbackTimer) {
       clearTimeout(this.lanFallbackTimer);
       this.lanFallbackTimer = null;
@@ -355,6 +376,7 @@ export class P2PTransfer {
 
     this.onError?.("Direct LAN path unavailable. Retrying over Internet route...");
     this.onStatus?.("retrying-internet");
+    this.onLinkReport?.(formatLanReport(this.attempt));
 
     // The receiver rebuilds its side when the new offer arrives.
     if (this.role === "sender") {
@@ -604,6 +626,7 @@ export class P2PTransfer {
   }
 
   async addCandidate(candidate) {
+    this.attempt.remote.push(candidate.candidate);
     try {
       await this.pc?.addIceCandidate(new RTCIceCandidate(candidate));
     } catch (e) {

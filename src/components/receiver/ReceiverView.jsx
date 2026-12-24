@@ -8,6 +8,7 @@ export default function ReceiverView({
   connectCode,
   status,
   progress,
+  linkReport,
   received,
   selectedIds,
   isZipping,
@@ -46,6 +47,8 @@ export default function ReceiverView({
         onConnect={onConnect}
         onOpenScanner={onOpenScanner}
       />
+
+      {linkReport && <p className="link-report">{linkReport}</p>}
 
       <TransferProgress progress={progress} onCancel={onCancel} />
 

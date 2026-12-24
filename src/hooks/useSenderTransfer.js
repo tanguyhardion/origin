@@ -8,6 +8,7 @@ export function useSenderTransfer({ serverUrl, onToast }) {
   const [transferCode, setTransferCode] = useState("");
   const [status, setStatus] = useState("idle");
   const [progress, setProgress] = useState(null);
+  const [linkReport, setLinkReport] = useState("");
   const [isSending, setIsSending] = useState(false);
   const [queue, setQueue] = useState([]);
 
@@ -72,6 +73,7 @@ export function useSenderTransfer({ serverUrl, onToast }) {
     setTransferCode(code);
     setStatus("waiting-for-receiver");
     setProgress(null);
+    setLinkReport("");
 
     const activeServerUrl = normalizeServerUrl(serverUrl);
 
@@ -82,6 +84,7 @@ export function useSenderTransfer({ serverUrl, onToast }) {
       onStatus: setStatus,
       onError: (message) => onToast?.(message),
       onProgress: setProgress,
+      onLinkReport: setLinkReport,
       onConfirmed: (id) =>
         setQueue((current) => {
           const entry = current.find((item) => item.id === id);
@@ -123,6 +126,7 @@ export function useSenderTransfer({ serverUrl, onToast }) {
     transferCode,
     status,
     progress,
+    linkReport,
     isSending,
     queue,
     totalBytes,
