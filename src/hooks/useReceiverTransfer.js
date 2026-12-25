@@ -4,6 +4,7 @@ import { P2PTransfer } from "../p2p";
 import { parseTransferPayload } from "../transferCode";
 import { downloadFilesAsZip, normalizeServerUrl } from "../utils";
 import { ensureVideoCreationDate } from "../videoMetadata";
+import { useLastPicture } from "./useLastPicture";
 
 export function useReceiverTransfer({ serverUrl, onToast }) {
   const [connectCode, setConnectCode] = useState("");
@@ -13,6 +14,7 @@ export function useReceiverTransfer({ serverUrl, onToast }) {
   const [isZipping, setIsZipping] = useState(false);
   const [received, setReceived] = useState([]);
   const [selectedIds, setSelectedIds] = useState(new Set());
+  const [lastPicture, rememberPicture] = useLastPicture("origin_last_received");
 
   const transferRef = useRef(null);
   const receivedIdsRef = useRef(new Set());
@@ -53,6 +55,7 @@ export function useReceiverTransfer({ serverUrl, onToast }) {
         onError: (message) => onToast?.(message),
         onProgress: setProgress,
         onLinkReport: setLinkReport,
+        onNewestPicture: rememberPicture,
         openWriter: openFileWriter,
         hasFile: (id) => receivedIdsRef.current.has(id),
         onFile: async (file) => {
@@ -79,7 +82,7 @@ export function useReceiverTransfer({ serverUrl, onToast }) {
       transfer.connect();
       transferRef.current = transfer;
     },
-    [connectCode, serverUrl, cleanup, onToast]
+    [connectCode, serverUrl, cleanup, onToast, rememberPicture]
   );
 
   const toggleSelectFile = useCallback((id) => {
@@ -141,6 +144,7 @@ export function useReceiverTransfer({ serverUrl, onToast }) {
     isZipping,
     received,
     selectedIds,
+    lastPicture,
     connectAsReceiver,
     toggleSelectFile,
     toggleSelectAll,

@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import { Loader2, Plus, RefreshCcw, Send } from "lucide-react";
 import { formatStatusDescription } from "../../constants/status";
+import LastPicture from "../common/LastPicture";
 import TransferProgress from "../common/TransferProgress";
 import TransferCodeBox from "./TransferCodeBox";
 import QueueSection from "./QueueSection";
@@ -13,6 +14,7 @@ export default function SenderView({
   isSending,
   queue,
   totalBytes,
+  lastPicture,
   onNewCode,
   onAddFiles,
   onClearQueue,
@@ -54,6 +56,8 @@ export default function SenderView({
         </span>
         Select files
       </button>
+
+      <LastPicture label="Last sent" picture={lastPicture} />
 
       <QueueSection
         queue={queue}

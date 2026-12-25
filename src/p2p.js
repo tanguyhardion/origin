@@ -1,4 +1,6 @@
+import { readCaptureDate } from "./captureDate.js";
 import { memoryWriter } from "./fileStore.js";
+import { newerPicture } from "./lastPicture.js";
 import { countChecks, formatLanReport } from "./linkReport.js";
 import { ProgressMeter } from "./progressMeter.js";
 import { normalizeServerUrl } from "./utils.js";
@@ -41,6 +43,7 @@ export class P2PTransfer {
     onFile,
     onProgress,
     onConfirmed,
+    onNewestPicture,
     onLinkReport,
     hasFile = () => false,
     openWriter = memoryWriter,
@@ -53,6 +56,7 @@ export class P2PTransfer {
     this.onFile = onFile;
     this.onProgress = onProgress;
     this.onConfirmed = onConfirmed;
+    this.onNewestPicture = onNewestPicture;
     this.onLinkReport = onLinkReport;
     this.hasFile = hasFile;
     this.openWriter = openWriter;
@@ -64,6 +68,8 @@ export class P2PTransfer {
     this.ignoringBatch = false;
     this.storedSinceReport = 0;
     this.outbound = null;
+    // Newest picture confirmed since a batch last completed.
+    this.newestPicture = null;
     this.unstoredBytes = 0;
     this.peerConfirms = false;
     this.wakeSender = null;
@@ -424,6 +430,7 @@ export class P2PTransfer {
         this.dropInbound();
         this.endBatch();
         if (message.cancelled) this.onError?.("The sender cancelled the transfer.");
+        if (message.newestPicture) this.onNewestPicture?.(message.newestPicture);
       }
       if (message.type === "cancel" && this.outbound) {
         this.stopSending("The receiver cancelled. Files that didn't arrive are still queued.");
@@ -666,6 +673,10 @@ export class P2PTransfer {
     if (message.type === "file-ack" && file && !file.confirmed) {
       file.confirmed = true;
       this.outbound.confirmedBytes += file.size;
+      if (file.takenAt !== null) {
+        const { name, takenAt } = file;
+        this.newestPicture = newerPicture(this.newestPicture, { name, takenAt });
+      }
       this.onConfirmed?.(message.id);
     }
     if (message.type === "file-error" && file) {
@@ -732,7 +743,7 @@ export class P2PTransfer {
     }
   }
 
-  // Sends `[{ id, file }]` and resolves once the receiver has saved every file.
+  // Sends `[{ id, file, pickedAt }]` and resolves once the receiver has saved every file.
   async sendFiles(entries) {
     const channel = this.channel;
     if (!channel || channel.readyState !== "open") {
@@ -745,7 +756,10 @@ export class P2PTransfer {
     const totalBytes = entries.reduce((sum, { file }) => sum + file.size, 0);
     const outbound = {
       files: new Map(
-        entries.map(({ id, file }) => [id, { name: file.name, size: file.size, confirmed: false }])
+        entries.map(({ id, file }) => [
+          id,
+          { name: file.name, size: file.size, takenAt: null, confirmed: false },
+        ])
       ),
       meter: new ProgressMeter({
         totalBytes,
@@ -759,10 +773,12 @@ export class P2PTransfer {
     };
     this.outbound = outbound;
     this.reportSendProgress();
+    let newestPicture = null;
 
     try {
       this.sendControl(channel, { type: "batch-start", files: entries.length, bytes: totalBytes });
-      for (const { id, file } of entries) {
+      for (const { id, file, pickedAt } of entries) {
+        outbound.files.get(id).takenAt = await readCaptureDate(file, pickedAt);
         this.assertSending(channel);
         channel.send(
           JSON.stringify({
@@ -803,8 +819,17 @@ export class P2PTransfer {
       await this.waitUntil(channel, () =>
         [...outbound.files.values()].every((file) => file.confirmed)
       );
+
+      // Reported only now: after a partial transfer, older pictures may be missing.
+      newestPicture = this.newestPicture;
+      this.newestPicture = null;
+      if (newestPicture) this.onNewestPicture?.(newestPicture);
     } finally {
-      this.sendControl(channel, { type: "batch-end", cancelled: outbound.cancelled });
+      this.sendControl(channel, {
+        type: "batch-end",
+        cancelled: outbound.cancelled,
+        newestPicture,
+      });
       this.outbound = null;
       this.onProgress?.(null);
     }

@@ -1,5 +1,6 @@
 import { ScanLine } from "lucide-react";
 import { formatStatusDescription } from "../../constants/status";
+import LastPicture from "../common/LastPicture";
 import TransferProgress from "../common/TransferProgress";
 import ReceiverInputGroup from "./ReceiverInputGroup";
 import ReceivedFilesSection from "./ReceivedFilesSection";
@@ -12,6 +13,7 @@ export default function ReceiverView({
   received,
   selectedIds,
   isZipping,
+  lastPicture,
   onChangeConnectCode,
   onConnect,
   onOpenScanner,
@@ -47,6 +49,8 @@ export default function ReceiverView({
         onConnect={onConnect}
         onOpenScanner={onOpenScanner}
       />
+
+      <LastPicture label="Last received" picture={lastPicture} />
 
       {linkReport && <p className="link-report">{linkReport}</p>}
 

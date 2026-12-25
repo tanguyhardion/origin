@@ -3,6 +3,7 @@ import { P2PTransfer } from "../p2p";
 import { generateTransferCode } from "../transferCode";
 import { normalizeServerUrl } from "../utils";
 import { looksLikeFreshExport } from "../videoMetadata";
+import { useLastPicture } from "./useLastPicture";
 
 export function useSenderTransfer({ serverUrl, onToast }) {
   const [transferCode, setTransferCode] = useState("");
@@ -11,6 +12,7 @@ export function useSenderTransfer({ serverUrl, onToast }) {
   const [linkReport, setLinkReport] = useState("");
   const [isSending, setIsSending] = useState(false);
   const [queue, setQueue] = useState([]);
+  const [lastPicture, rememberPicture] = useLastPicture("origin_last_sent");
 
   const transferRef = useRef(null);
 
@@ -51,6 +53,7 @@ export function useSenderTransfer({ serverUrl, onToast }) {
         ...next.map((file) => ({
           id: crypto.randomUUID(),
           file,
+          pickedAt: Date.now(),
           previewUrl: URL.createObjectURL(file),
         })),
       ]);
@@ -85,6 +88,7 @@ export function useSenderTransfer({ serverUrl, onToast }) {
       onError: (message) => onToast?.(message),
       onProgress: setProgress,
       onLinkReport: setLinkReport,
+      onNewestPicture: rememberPicture,
       onConfirmed: (id) =>
         setQueue((current) => {
           const entry = current.find((item) => item.id === id);
@@ -95,7 +99,7 @@ export function useSenderTransfer({ serverUrl, onToast }) {
 
     transfer.connect();
     transferRef.current = transfer;
-  }, [serverUrl, cleanup, onToast]);
+  }, [serverUrl, cleanup, onToast, rememberPicture]);
 
   const sendQueuedFiles = useCallback(async () => {
     const transfer = transferRef.current;
@@ -130,6 +134,7 @@ export function useSenderTransfer({ serverUrl, onToast }) {
     isSending,
     queue,
     totalBytes,
+    lastPicture,
     connectAsSender,
     addFiles,
     clearQueue,

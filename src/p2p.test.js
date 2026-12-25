@@ -203,3 +203,39 @@ for (const side of ["sender", "receiver"]) {
     assert.deepEqual(confirmed, ["a", "b"]);
   });
 }
+
+const picture = (id, takenAt) => ({
+  id,
+  file: new File(["data"], `${id}.jpg`, { type: "image/jpeg", lastModified: takenAt }),
+});
+
+test("both sides learn the newest picture by date, not by order", async () => {
+  const newest = { sender: [], receiver: [] };
+  const { sender } = link({
+    sender: { onNewestPicture: (value) => newest.sender.push(value) },
+    receiver: { onNewestPicture: (value) => newest.receiver.push(value) },
+  });
+  await sender.sendFiles([picture("a", 1000), picture("b", 3000), picture("c", 2000)]);
+  await sender.sendFiles([entry("text", "not a picture")]);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const expected = [{ name: "b.jpg", takenAt: 3000 }];
+  assert.deepEqual(newest, { sender: expected, receiver: expected });
+});
+
+test("the newest picture is reported only once an interrupted batch is finished", async () => {
+  const newest = [];
+  const { sender } = link({
+    sender: {
+      onNewestPicture: (value) => newest.push(value),
+      onConfirmed: () => sender.cancel(),
+    },
+    receiver: {},
+  });
+  const big = { id: "big", file: new File([new Uint8Array(40 * 1024 * 1024)], "big.bin") };
+  await assert.rejects(sender.sendFiles([picture("new", 3000), big]), /cancelled/);
+  assert.deepEqual(newest, []);
+
+  sender.onConfirmed = null;
+  await sender.sendFiles([picture("old", 1000)]);
+  assert.deepEqual(newest, [{ name: "new.jpg", takenAt: 3000 }]);
+});

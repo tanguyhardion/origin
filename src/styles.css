@@ -244,6 +244,20 @@ button { border: 0; color: inherit; cursor: pointer; }
   overflow-wrap: anywhere;
 }
 
+.last-picture {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: #a4a9bb;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.last-picture svg { color: #74f2d0; flex-shrink: 0; }
+.last-picture strong { color: #f7f7fb; }
+
 /* Add Button */
 .add-button {
   min-height: 68px;

@@ -94,6 +94,7 @@ export default function App() {
             isSending={sender.isSending}
             queue={sender.queue}
             totalBytes={sender.totalBytes}
+            lastPicture={sender.lastPicture}
             onNewCode={sender.connectAsSender}
             onAddFiles={sender.addFiles}
             onClearQueue={sender.clearQueue}
@@ -109,6 +110,7 @@ export default function App() {
             received={receiver.received}
             selectedIds={receiver.selectedIds}
             isZipping={receiver.isZipping}
+            lastPicture={receiver.lastPicture}
             onChangeConnectCode={receiver.setConnectCode}
             onConnect={receiver.connectAsReceiver}
             onOpenScanner={() => setIsScannerOpen(true)}
