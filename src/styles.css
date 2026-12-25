@@ -249,14 +249,87 @@ button { border: 0; color: inherit; cursor: pointer; }
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 12px;
   color: #a4a9bb;
   font-size: 13px;
+  line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
-.last-picture svg { color: #74f2d0; flex-shrink: 0; }
+.last-picture > svg { color: #74f2d0; flex-shrink: 0; }
 .last-picture strong { color: #f7f7fb; }
+
+.last-picture-thumb {
+  width: 64px;
+  height: 64px;
+  flex-shrink: 0;
+  padding: 0;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #171a23;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  cursor: zoom-in;
+}
+
+.last-picture-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* Picture Viewer */
+.picture-viewer {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: rgba(0, 0, 0, 0.94);
+}
+
+.picture-viewer-area {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+/* Auto margins center the picture without cutting off its edges when zoomed. */
+.picture-viewer-picture {
+  margin: auto;
+  padding: 0;
+  flex-shrink: 0;
+  background: none;
+  cursor: zoom-in;
+}
+
+.picture-viewer-picture img {
+  display: block;
+  max-width: 100vw;
+  max-height: 100vh;
+  max-height: 100dvh;
+}
+
+.picture-viewer-picture.zoomed { cursor: zoom-out; }
+
+.picture-viewer-picture.zoomed img {
+  width: 100%;
+  max-width: none;
+  max-height: none;
+}
+
+.picture-viewer-close {
+  position: absolute;
+  top: max(16px, env(safe-area-inset-top));
+  right: 16px;
+  padding: 0;
+  color: #f7f7fb;
+  background: rgba(20, 23, 32, 0.8);
+}
 
 /* Add Button */
 .add-button {

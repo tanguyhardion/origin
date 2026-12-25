@@ -46,4 +46,4 @@ npm run dev
 - LAN is attempted first; when direct LAN fails, Origin retries with public STUN-based Internet ICE candidates.
 - Some strict NAT/firewall networks still require a TURN relay server for reliable Internet fallback.
 - The signaling server relays only session metadata/ICE candidates, never file bytes.
-- Origin does not persist transfer history, except the name and date of the newest photo or video sent and received. Each device keeps its own in local storage and shows it, so you know where to resume. It updates only once a whole batch has arrived.
+- Origin does not persist transfer history, except the name, date and a reduced preview of the newest photo or video sent and received. Each device keeps its own in local storage and shows it, so you know where to resume. It updates only once a whole batch has arrived.

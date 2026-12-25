@@ -211,15 +211,17 @@ const picture = (id, takenAt) => ({
 
 test("both sides learn the newest picture by date, not by order", async () => {
   const newest = { sender: [], receiver: [] };
+  const files = [];
   const { sender } = link({
-    sender: { onNewestPicture: (value) => newest.sender.push(value) },
+    sender: { onNewestPicture: (value, file) => newest.sender.push(value) && files.push(file.name) },
     receiver: { onNewestPicture: (value) => newest.receiver.push(value) },
   });
   await sender.sendFiles([picture("a", 1000), picture("b", 3000), picture("c", 2000)]);
   await sender.sendFiles([entry("text", "not a picture")]);
   await new Promise((resolve) => setTimeout(resolve, 20));
-  const expected = [{ name: "b.jpg", takenAt: 3000 }];
+  const expected = [{ id: "b", name: "b.jpg", takenAt: 3000 }];
   assert.deepEqual(newest, { sender: expected, receiver: expected });
+  assert.deepEqual(files, ["b.jpg"]);
 });
 
 test("the newest picture is reported only once an interrupted batch is finished", async () => {
@@ -237,5 +239,5 @@ test("the newest picture is reported only once an interrupted batch is finished"
 
   sender.onConfirmed = null;
   await sender.sendFiles([picture("old", 1000)]);
-  assert.deepEqual(newest, [{ name: "new.jpg", takenAt: 3000 }]);
+  assert.deepEqual(newest, [{ id: "new", name: "new.jpg", takenAt: 3000 }]);
 });

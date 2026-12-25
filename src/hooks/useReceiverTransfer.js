@@ -17,7 +17,8 @@ export function useReceiverTransfer({ serverUrl, onToast }) {
   const [lastPicture, rememberPicture] = useLastPicture("origin_last_received");
 
   const transferRef = useRef(null);
-  const receivedIdsRef = useRef(new Set());
+  // Received files by the id the sender gave them.
+  const receivedBlobsRef = useRef(new Map());
 
   const cleanup = useCallback(() => {
     transferRef.current?.destroy();
@@ -55,9 +56,10 @@ export function useReceiverTransfer({ serverUrl, onToast }) {
         onError: (message) => onToast?.(message),
         onProgress: setProgress,
         onLinkReport: setLinkReport,
-        onNewestPicture: rememberPicture,
+        onNewestPicture: (picture) =>
+          rememberPicture(picture, receivedBlobsRef.current.get(picture.id)),
         openWriter: openFileWriter,
-        hasFile: (id) => receivedIdsRef.current.has(id),
+        hasFile: (id) => receivedBlobsRef.current.has(id),
         onFile: async (file) => {
           const fileId = crypto.randomUUID();
           const blob = await ensureVideoCreationDate(file.blob, file);
@@ -71,7 +73,7 @@ export function useReceiverTransfer({ serverUrl, onToast }) {
             receivedAt: new Date(),
             remove: file.remove,
           };
-          receivedIdsRef.current.add(file.id);
+          receivedBlobsRef.current.set(file.id, blob);
 
           setReceived((current) => [fileRecord, ...current]);
           setSelectedIds((current) => new Set([...current, fileId]));
@@ -127,7 +129,7 @@ export function useReceiverTransfer({ serverUrl, onToast }) {
 
   const clearReceived = useCallback(() => {
     received.forEach((file) => file.remove());
-    receivedIdsRef.current.clear();
+    receivedBlobsRef.current.clear();
     setReceived([]);
     setSelectedIds(new Set());
   }, [received]);

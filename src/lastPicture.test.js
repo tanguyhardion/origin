@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { loadLastPicture, saveLastPicture } from "./lastPicture.js";
+import { addPreview, loadLastPicture, saveLastPicture } from "./lastPicture.js";
 
 const store = new Map();
 Object.defineProperty(globalThis, "localStorage", {
@@ -18,4 +18,15 @@ test("ignores malformed pictures", () => {
   store.set("bad", "{oops");
   assert.equal(loadLastPicture("bad"), null);
   assert.equal(saveLastPicture("bad", { name: {}, takenAt: "x" }), null);
+});
+
+test("a preview is stored with its picture and never with a newer one", () => {
+  const old = saveLastPicture("p", { name: "old", takenAt: 10 });
+  addPreview("p", old, "data:old");
+  assert.equal(saveLastPicture("p", { name: "older", takenAt: 5 }).preview, "data:old");
+
+  const newer = saveLastPicture("p", { name: "newer", takenAt: 20 });
+  assert.equal(newer.preview, undefined);
+  assert.deepEqual(addPreview("p", old, "data:old"), newer);
+  assert.deepEqual(loadLastPicture("p"), newer);
 });

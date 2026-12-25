@@ -674,8 +674,9 @@ export class P2PTransfer {
       file.confirmed = true;
       this.outbound.confirmedBytes += file.size;
       if (file.takenAt !== null) {
-        const { name, takenAt } = file;
-        this.newestPicture = newerPicture(this.newestPicture, { name, takenAt });
+        const { name, takenAt, source } = file;
+        const picture = { id: message.id, name, takenAt, source };
+        this.newestPicture = newerPicture(this.newestPicture, picture);
       }
       this.onConfirmed?.(message.id);
     }
@@ -758,7 +759,7 @@ export class P2PTransfer {
       files: new Map(
         entries.map(({ id, file }) => [
           id,
-          { name: file.name, size: file.size, takenAt: null, confirmed: false },
+          { name: file.name, size: file.size, source: file, takenAt: null, confirmed: false },
         ])
       ),
       meter: new ProgressMeter({
@@ -821,9 +822,12 @@ export class P2PTransfer {
       );
 
       // Reported only now: after a partial transfer, older pictures may be missing.
-      newestPicture = this.newestPicture;
-      this.newestPicture = null;
-      if (newestPicture) this.onNewestPicture?.(newestPicture);
+      if (this.newestPicture) {
+        const { source, ...picture } = this.newestPicture;
+        this.newestPicture = null;
+        newestPicture = picture;
+        this.onNewestPicture?.(picture, source);
+      }
     } finally {
       this.sendControl(channel, {
         type: "batch-end",
