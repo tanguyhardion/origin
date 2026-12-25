@@ -3,7 +3,7 @@ import { openFileWriter, prepareFileStore } from "../fileStore";
 import { P2PTransfer } from "../p2p";
 import { parseTransferPayload } from "../transferCode";
 import { downloadFilesAsZip, normalizeServerUrl } from "../utils";
-import { ensureVideoCreationDate } from "../videoMetadata";
+import { restoreVideoDate } from "../videoMetadata";
 import { useLastPicture } from "./useLastPicture";
 
 export function useReceiverTransfer({ serverUrl, onToast }) {
@@ -62,14 +62,14 @@ export function useReceiverTransfer({ serverUrl, onToast }) {
         hasFile: (id) => receivedBlobsRef.current.has(id),
         onFile: async (file) => {
           const fileId = crypto.randomUUID();
-          const blob = await ensureVideoCreationDate(file.blob, file);
+          const { blob, lastModified } = await restoreVideoDate(file.blob, file);
           const fileRecord = {
             id: fileId,
             name: file.name,
             size: file.size,
             type: file.type,
             blob,
-            lastModified: file.lastModified,
+            lastModified,
             receivedAt: new Date(),
             remove: file.remove,
           };

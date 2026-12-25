@@ -5,12 +5,19 @@
 // usable embedded date (creation_time left at 0), so galleries fall back to the
 // file's modification time, which becomes "now" once the browser saves it.
 // We fill the MP4/MOV header dates from the sender's original lastModified.
+//
+// iPhone Safari re-exports videos picked from Photos, which sets the header
+// dates to the time of the pick. The export copies the source's metadata, so
+// the real date can survive in Apple's own tag; we move it back to the header,
+// the only place Android looks.
 
 // Seconds between 1904-01-01 (QuickTime epoch) and 1970-01-01 (Unix epoch).
 const QT_EPOCH_OFFSET = 2082844800;
 const CONTAINER_BOXES = new Set(["moov", "trak", "mdia"]);
 const TIME_BOXES = new Set(["mvhd", "tkhd", "mdhd"]);
 const MAX_MOOV_SIZE = 64 * 1024 * 1024;
+// Header dates this much later than Apple's tag are from an export.
+const EXPORT_GAP_SECONDS = 60;
 
 export function isIsoBmffVideo(name = "", type = "") {
   return /\.(mp4|m4v|mov|3gp|3g2)$/i.test(name) || /^video\/(mp4|quicktime|3gpp2?|x-m4v)$/i.test(type);
@@ -79,14 +86,15 @@ function readCreation(view, body, end) {
 }
 
 // Patches mvhd/tkhd/mdhd dates in place. Returns true if anything changed.
-// Only dates that are unset (0) are filled in.
-export function patchMoovDates(buffer, unixSeconds) {
+// Only dates that are unset (0) are filled in, unless `overwrite` is set.
+export function patchMoovDates(buffer, unixSeconds, overwrite = false) {
   const view = new DataView(buffer);
   const qtTime = BigInt(Math.floor(unixSeconds) + QT_EPOCH_OFFSET);
   let changed = false;
 
   walkTimeBoxes(view, 0, buffer.byteLength, (type, body, end) => {
-    if (readCreation(view, body, end) !== 0) return;
+    const current = readCreation(view, body, end);
+    if (current === null || (current !== 0 && !overwrite)) return;
     if (view.getUint8(body) === 1) {
       view.setBigUint64(body + 4, qtTime);
       view.setBigUint64(body + 12, qtTime);
@@ -107,26 +115,54 @@ async function readMoov(blob) {
   return { moov, buffer: await blob.slice(moov.offset, moov.offset + moov.size).arrayBuffer() };
 }
 
-// Returns the video's embedded creation date (mvhd), or null if absent.
+// Reads mvhd's creation time; returns Unix seconds or null if unset.
+function readHeaderDate(buffer) {
+  const view = new DataView(buffer);
+  let seconds = null;
+  walkTimeBoxes(view, 0, view.byteLength, (type, body, end) => {
+    if (type === "mvhd" && seconds === null) seconds = readCreation(view, body, end);
+  });
+  return seconds ? seconds - QT_EPOCH_OFFSET : null;
+}
+
+// Reads the capture date Apple devices store as text; returns Unix seconds or
+// null. The tag names come before the values, and no other value is a full date.
+function readAppleDate(buffer) {
+  const text = new TextDecoder("latin1").decode(buffer);
+  const tag = text.search(/com\.apple\.quicktime\.creationdate|\u00a9day/);
+  if (tag === -1) return null;
+  const match = text
+    .slice(tag)
+    .match(/(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?(?:Z|([+-]\d\d):?(\d\d))/);
+  if (!match) return null;
+  const [, date, hours, minutes] = match;
+  const time = Date.parse(date + (hours ? `${hours}:${minutes}` : "Z"));
+  return Number.isNaN(time) ? null : time / 1000;
+}
+
+// Returns the date an export replaced in the header, or null if it's intact.
+function readReplacedDate(buffer) {
+  const apple = readAppleDate(buffer);
+  const header = readHeaderDate(buffer);
+  if (apple === null) return null;
+  return header === null || header - apple > EXPORT_GAP_SECONDS ? apple : null;
+}
+
+// Returns the video's embedded creation date, or null if absent.
 export async function readVideoCreationDate(file) {
   if (!isIsoBmffVideo(file.name, file.type)) return null;
   try {
     const result = await readMoov(file);
     if (!result) return null;
-    const view = new DataView(result.buffer);
-    let seconds = null;
-    walkTimeBoxes(view, 0, view.byteLength, (type, body, end) => {
-      if (type === "mvhd" && seconds === null) seconds = readCreation(view, body, end);
-    });
-    return seconds ? new Date((seconds - QT_EPOCH_OFFSET) * 1000) : null;
+    const seconds = readReplacedDate(result.buffer) ?? readHeaderDate(result.buffer);
+    return seconds !== null ? new Date(seconds * 1000) : null;
   } catch {
     return null;
   }
 }
 
-// iPhone Safari converts videos picked from the Photos library, producing a
-// new file dated at the moment it was picked. Detect that so the sender can
-// be told to pick the original from the Files app instead.
+// Detects a video that iPhone Safari converted on pick and whose original date
+// is gone, so the sender can be told to pick it from the Files app instead.
 const RECENT_MS = 10 * 60 * 1000;
 export async function looksLikeFreshExport(file, now = Date.now()) {
   if (!isIsoBmffVideo(file.name, file.type)) return false;
@@ -135,22 +171,27 @@ export async function looksLikeFreshExport(file, now = Date.now()) {
   return !embedded || now - embedded.getTime() < RECENT_MS;
 }
 
-// Returns a blob whose embedded creation date is set to lastModified when the
-// video doesn't already carry one. Never throws; falls back to the input blob.
-export async function ensureVideoCreationDate(blob, { name, type, lastModified }) {
-  if (!lastModified || !isIsoBmffVideo(name, type)) return blob;
+// Returns `{ blob, lastModified }` with the video's header dates repaired: from
+// Apple's tag if an export replaced them, or from lastModified if they are
+// unset. Never throws; falls back to the input.
+export async function restoreVideoDate(blob, { name, type, lastModified }) {
+  const original = { blob, lastModified };
+  if (!isIsoBmffVideo(name, type)) return original;
   try {
     const result = await readMoov(blob);
-    if (!result) return blob;
+    if (!result) return original;
     const { moov, buffer } = result;
-    if (!patchMoovDates(buffer, lastModified / 1000)) return blob;
+    const replaced = readReplacedDate(buffer);
+    const date = replaced !== null ? replaced * 1000 : lastModified;
+    if (!date || !patchMoovDates(buffer, date / 1000, replaced !== null)) return original;
 
-    return new Blob(
+    const patched = new Blob(
       [blob.slice(0, moov.offset), buffer, blob.slice(moov.offset + moov.size)],
       { type: blob.type }
     );
+    return { blob: patched, lastModified: date };
   } catch (err) {
     console.warn("Could not inspect video metadata:", err);
-    return blob;
+    return original;
   }
 }
